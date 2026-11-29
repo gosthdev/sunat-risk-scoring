@@ -205,16 +205,18 @@ Fuente: `ds_inferencia`.
 
 #### Puntero del modelo de inferencia
 
-Nada escribe todavía `gold/model_artifacts/actual.json` (el entrenamiento MLlib aún no
-existe): se sube a mano. Formato:
+El orquestador escribe `gold/model_artifacts/actual.json` al terminar una tanda
+**completa** (todos los experimentos) y sube la carpeta `spark_model/` del campeón. Con
+`--experiments` parcial no lo toca. Formato:
 
 ```json
 {"run_id": "...", "model_uri": "s3://.../carpeta-del-PipelineModel/", "dataset_version": "v3"}
 ```
 
 - `model_uri` es la carpeta S3 del `PipelineModel` de MLlib guardado, no un `tar.gz`.
-- `dataset_version` debe coincidir con `MODELO_DATASET_VERSION` del job 07.
-- Subida: `aws s3 cp actual.json s3://sunat-risk-scoring-gold/model_artifacts/actual.json --profile bigdata`
+- El `PipelineModel` trae su propio target encoding: el job 07 no lo calcula y no depende
+  del job 06.
+- Para apuntar a mano a otro modelo: `aws s3 cp actual.json s3://sunat-risk-scoring-gold/model_artifacts/actual.json --profile bigdata`
 - Sin el puntero la etapa `inferencia` se omite con un `::notice::` y `dash_inferencia` queda vacío.
 
 ## 7. Controles
