@@ -32,7 +32,7 @@ from silver_transforms import (
 )
 
 
-def fecha_fuera_de_rango(columnas: list[str]) -> Column:
+def fecha_fuera_de_rango() -> Column:
     """True si alguna fecha de la orden tiene año fuera de VALID_YEAR_RANGE.
 
     El crudo trae 2202 y 8202 por error de digitación. Una fecha nula no es un año
@@ -41,11 +41,10 @@ def fecha_fuera_de_rango(columnas: list[str]) -> Column:
     min_year, max_year = VALID_YEAR_RANGE
     mala = lit(False)
     for fecha in ORDENES_COMPRA_DATE_COLUMNS:
-        if fecha in columnas:
-            mala = mala | coalesce(
-                (year(col(fecha)) < min_year) | (year(col(fecha)) > max_year),
-                lit(False),
-            )
+        mala = mala | coalesce(
+            (year(col(fecha)) < min_year) | (year(col(fecha)) > max_year),
+            lit(False),
+        )
     return mala
 
 
@@ -60,7 +59,7 @@ def preparar_ordenes_compra(bronze: DataFrame) -> DataFrame:
     desplaza a la versión válida anterior. Pasan sin deduplicar a `separar`, que las
     manda a cuarentena.
     """
-    mala = fecha_fuera_de_rango(bronze.columns)
+    mala = fecha_fuera_de_rango()
     fuera_de_rango = bronze.filter(mala)
     bronze = bronze.filter(~mala)
     orden_de_recencia = [col("anio").desc(), col("mes").desc()]
@@ -93,7 +92,7 @@ def separar_ordenes_compra(entrada: DataFrame) -> tuple[DataFrame, DataFrame]:
         col("ruc_contratista")
     )
     monto = col("monto_total_orden_original")
-    fecha_mala = fecha_fuera_de_rango(entrada.columns)
+    fecha_mala = fecha_fuera_de_rango()
     aceptada = (
         entidad_ok & contratista_ok & coalesce(monto >= 0, lit(False)) & ~fecha_mala
     )

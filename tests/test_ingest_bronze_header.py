@@ -49,7 +49,10 @@ class TestCabeceraCsvDeBronze(unittest.TestCase):
             # Linaje: archivo de raw, momento de ingesta y corrida.
             self.assertTrue(filas[0]["_source_file"].endswith("datos.csv"))
             self.assertIsNotNone(filas[0]["_ingested_at"])
-            self.assertEqual(filas[0]["_run_id"], self.spark.sparkContext.applicationId)
+            self.assertEqual(
+                filas[0]["_run_id"],
+                self.inc.run_id(self.spark.sparkContext.applicationId),
+            )
             with self.assertRaises(Py4JJavaError):
                 self.inc.leer_raw(self.spark, malo, esquema, None).collect()
 

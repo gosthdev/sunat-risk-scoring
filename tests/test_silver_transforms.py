@@ -8,7 +8,8 @@ from fuentes.silver.ordenes_compra import (
     separar_ordenes_compra,
 )
 from fuentes.silver.padron_ruc import preparar_padron_ruc, separar_padron_ruc
-from pyspark.sql.functions import to_date
+from pyspark.sql.functions import lit, to_date
+from schema_definitions import ORDENES_COMPRA_DATE_COLUMNS
 from silver_transforms import (
     MOTIVO_COL,
     CuarentenaExcedidaError,
@@ -25,6 +26,14 @@ HAS_JAVA = shutil.which("java") is not None
 
 
 @unittest.skipUnless(HAS_JAVA, "requiere Java para PySpark")
+def _con_fechas(df):
+    """Completa las 4 fechas del contrato de órdenes que el fixture no trae."""
+    for c in ORDENES_COMPRA_DATE_COLUMNS:
+        if c not in df.columns:
+            df = df.withColumn(c, lit(None).cast("date"))
+    return df
+
+
 class TestSilverTransforms(unittest.TestCase):
     spark = None
 
@@ -156,7 +165,9 @@ class TestSilverTransforms(unittest.TestCase):
             "monto_total_orden_original double, departamento_entidad string, anio int, mes int, "
             "fecha_de_emision string",
         ).withColumn("fecha_de_emision", to_date("fecha_de_emision"))
-        silver, cuarentena = separar_ordenes_compra(preparar_ordenes_compra(bronze))
+        silver, cuarentena = separar_ordenes_compra(
+            preparar_ordenes_compra(_con_fechas(bronze))
+        )
 
         filas = silver.collect()
         self.assertEqual(sorted(r["orden"] for r in filas), ["O1", "O2", "O8"])
@@ -188,7 +199,7 @@ class TestSilverTransforms(unittest.TestCase):
             "orden string, ruc_entidad long, ruc_contratista string, "
             "monto_total_orden_original double, departamento_entidad string, anio int, mes int",
         )
-        filas = preparar_ordenes_compra(bronze).collect()
+        filas = preparar_ordenes_compra(_con_fechas(bronze)).collect()
 
         o1 = [r for r in filas if r["orden"] == "O1"]
         self.assertEqual(len(o1), 1)
@@ -205,7 +216,7 @@ class TestSilverTransforms(unittest.TestCase):
             "orden string, ruc_entidad long, ruc_contratista string, "
             "monto_total_orden_original double, departamento_entidad string, anio int, mes int",
         )
-        silver, cuarentena = separar_ordenes_compra(bronze)
+        silver, cuarentena = separar_ordenes_compra(_con_fechas(bronze))
 
         self.assertEqual([r["orden"] for r in silver.collect()], ["O3"])
         motivos = {r["orden"]: r[MOTIVO_COL] for r in cuarentena.collect()}
