@@ -1,6 +1,6 @@
 """Silver de Órdenes de Compra: dedupe global por orden, RUC y monto válidos."""
 
-from pyspark.sql import DataFrame
+from pyspark.sql import Column, DataFrame
 from pyspark.sql.functions import (
     coalesce,
     col,
@@ -32,6 +32,23 @@ from silver_transforms import (
 )
 
 
+def fecha_fuera_de_rango(columnas: list[str]) -> Column:
+    """True si alguna fecha de la orden tiene año fuera de VALID_YEAR_RANGE.
+
+    El crudo trae 2202 y 8202 por error de digitación. Una fecha nula no es un año
+    fuera de rango (sin el coalesce, NULL no pasaría ni el filtro ni su negación).
+    """
+    min_year, max_year = VALID_YEAR_RANGE
+    mala = lit(False)
+    for fecha in ORDENES_COMPRA_DATE_COLUMNS:
+        if fecha in columnas:
+            mala = mala | coalesce(
+                (year(col(fecha)) < min_year) | (year(col(fecha)) > max_year),
+                lit(False),
+            )
+    return mala
+
+
 def preparar_ordenes_compra(bronze: DataFrame) -> DataFrame:
     """Deduplica las órdenes por número de orden, quedándose con la última foto.
 
@@ -39,7 +56,13 @@ def preparar_ordenes_compra(bronze: DataFrame) -> DataFrame:
     `dropDuplicates` elegía una versión y una partición (anio, mes) distintas en
     cada evaluación, y colapsaba en una sola todas las órdenes con `orden` nulo.
     Aquí gana la carga más reciente y las filas sin `orden` pasan sin deduplicar.
+    Las filas con fecha fuera de rango no compiten: una última versión con año 2202 no
+    desplaza a la versión válida anterior. Pasan sin deduplicar a `separar`, que las
+    manda a cuarentena.
     """
+    mala = fecha_fuera_de_rango(bronze.columns)
+    fuera_de_rango = bronze.filter(mala)
+    bronze = bronze.filter(~mala)
     orden_de_recencia = [col("anio").desc(), col("mes").desc()]
     if "fecha_de_emision" in bronze.columns:
         orden_de_recencia.append(col("fecha_de_emision").desc())
@@ -50,7 +73,9 @@ def preparar_ordenes_compra(bronze: DataFrame) -> DataFrame:
         .filter(col("_rn") == 1)
         .drop("_rn")
     )
-    return con_orden.unionByName(bronze.filter(col("orden").isNull()))
+    return con_orden.unionByName(bronze.filter(col("orden").isNull())).unionByName(
+        fuera_de_rango
+    )
 
 
 def separar_ordenes_compra(entrada: DataFrame) -> tuple[DataFrame, DataFrame]:
@@ -59,9 +84,7 @@ def separar_ordenes_compra(entrada: DataFrame) -> tuple[DataFrame, DataFrame]:
     - ruc_entidad debe ser un RUC de 11 dígitos.
     - ruc_contratista puede venir nulo, pero si viene debe ser un RUC de 11
       dígitos (el crudo mezcla RUC y DNI de 8 dígitos; un DNI no es un RUC).
-    - Las fechas deben tener año en VALID_YEAR_RANGE (el crudo trae 2202 y 8202 por
-      error de digitación). Una fecha nula no es un año fuera de rango. Se valida
-      después de deduplicar, así una última versión mala no deja pasar una vieja.
+    - Las fechas deben tener año en VALID_YEAR_RANGE (ver fecha_fuera_de_rango).
     - monto_total_orden_original debe existir y ser >= 0. Un monto nulo o negativo
       no se descarta en silencio: va a cuarentena con su motivo.
     """
@@ -70,14 +93,7 @@ def separar_ordenes_compra(entrada: DataFrame) -> tuple[DataFrame, DataFrame]:
         col("ruc_contratista")
     )
     monto = col("monto_total_orden_original")
-    min_year, max_year = VALID_YEAR_RANGE
-    fecha_mala = lit(False)
-    for fecha in ORDENES_COMPRA_DATE_COLUMNS:
-        if fecha not in entrada.columns:
-            continue
-        fecha_mala = fecha_mala | coalesce(
-            (year(col(fecha)) < min_year) | (year(col(fecha)) > max_year), lit(False)
-        )
+    fecha_mala = fecha_fuera_de_rango(entrada.columns)
     aceptada = (
         entidad_ok & contratista_ok & coalesce(monto >= 0, lit(False)) & ~fecha_mala
     )

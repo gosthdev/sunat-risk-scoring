@@ -148,6 +148,9 @@ class TestSilverTransforms(unittest.TestCase):
                     1,
                     "2202-01-10",
                 ),  # año
+                # Dos cargas: la nueva (2202) no debe desplazar a la válida anterior.
+                ("O8", 20100000001, "20200000002", 5.0, "lima", 2025, 1, "2025-01-10"),
+                ("O8", 20100000001, "20200000002", 9.0, "lima", 2025, 2, "2202-01-10"),
             ],
             "orden string, ruc_entidad long, ruc_contratista string, "
             "monto_total_orden_original double, departamento_entidad string, anio int, mes int, "
@@ -155,7 +158,9 @@ class TestSilverTransforms(unittest.TestCase):
         ).withColumn("fecha_de_emision", to_date("fecha_de_emision"))
         silver, cuarentena = separar_ordenes_compra(preparar_ordenes_compra(bronze))
 
-        self.assertEqual(sorted(r["orden"] for r in silver.collect()), ["O1", "O2"])
+        filas = silver.collect()
+        self.assertEqual(sorted(r["orden"] for r in filas), ["O1", "O2", "O8"])
+        self.assertEqual([r["mes"] for r in filas if r["orden"] == "O8"], [1])
         motivos = {r["orden"]: r[MOTIVO_COL] for r in cuarentena.collect()}
         self.assertEqual(
             motivos,
@@ -165,6 +170,7 @@ class TestSilverTransforms(unittest.TestCase):
                 "O5": "ruc_entidad_invalido;ruc_contratista_invalido",
                 "O6": "monto_negativo",
                 "O7": "fecha_fuera_de_rango",
+                "O8": "fecha_fuera_de_rango",
             },
         )
         # Un monto negativo no se descarta en silencio: va a cuarentena con su motivo.
