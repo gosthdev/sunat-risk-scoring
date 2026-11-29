@@ -135,4 +135,6 @@ def preparar(publicar):
         silver_ingresos,
         BRONZE_INGRESOS_TRIBUTARIOS,
         SILVER_INGRESOS_TRIBUTARIOS,
+        # Carpeta, no archivo: según el caso se lee el CSV tabular o se transforma el Excel.
+        RAW_INGRESOS_TRIBUTARIOS,
     )

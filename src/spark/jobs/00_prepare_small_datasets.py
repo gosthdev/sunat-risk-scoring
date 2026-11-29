@@ -29,9 +29,12 @@ Uso: python 00_prepare_small_datasets.py
 """
 
 import importlib
+import os
 import sys
 
 import awswrangler as wr
+import pandas as pd
+from bronze_io import COLUMNAS_LINAJE
 from incremental import fuentes_de, periodos
 
 
@@ -39,11 +42,23 @@ def _a_parquet(df, ruta):
     wr.s3.to_parquet(df, path=ruta, dataset=True, mode="overwrite")
 
 
-def _publicar(nombre, df_raw, bronze, silver, ruta_bronze, ruta_silver):
-    """raw -> bronze (escrito) -> silver leído desde bronze, para poder reprocesar solo desde bronze."""
-    df_bronze = bronze(df_raw)
+def _publicar(nombre, df_raw, bronze, silver, ruta_bronze, ruta_silver, origen):
+    """raw -> bronze (escrito) -> silver leído desde bronze, para poder reprocesar solo desde bronze.
+
+    `origen` es la ruta en raw de la que se leyó df_raw; bronze la guarda como linaje
+    (COLUMNAS_LINAJE) y silver la descarta.
+    """
+    df_bronze = bronze(df_raw).assign(
+        _source_file=origen,
+        _ingested_at=pd.Timestamp.now(tz="UTC"),
+        _run_id=os.environ.get("GITHUB_RUN_ID", "local"),
+    )
     _a_parquet(df_bronze, ruta_bronze)
-    df_silver = silver(wr.s3.read_parquet(ruta_bronze, dataset=True))
+    df_silver = silver(
+        wr.s3.read_parquet(ruta_bronze, dataset=True).drop(
+            columns=list(COLUMNAS_LINAJE)
+        )
+    )
     _a_parquet(df_silver, ruta_silver)
     print(
         f"[prepare_{nombre}] bronze={len(df_bronze):,} filas en {ruta_bronze}; "

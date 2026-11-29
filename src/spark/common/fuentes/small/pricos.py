@@ -24,11 +24,13 @@ def silver_pricos(df):
 
 
 def preparar(publicar):
+    origen = f"{RAW_PRICOS}/principalesContrib-PRICOS.xlsx"
     publicar(
         "pricos",
-        wr.s3.read_excel(f"{RAW_PRICOS}/principalesContrib-PRICOS.xlsx"),
+        wr.s3.read_excel(origen),
         bronze_pricos,
         silver_pricos,
         BRONZE_PRICOS,
         SILVER_PRICOS,
+        origen,
     )

@@ -26,10 +26,11 @@ def silver_epen(df):
 
 
 def preparar(publicar):
+    origen = f"{RAW_EPEN}/anio=2025/"
     df = wr.s3.read_csv(
-        f"{RAW_EPEN}/anio=2025/",
+        origen,
         dataset=True,
         usecols=list(EPEN_DTYPES),
         dtype=EPEN_DTYPES,
     )
-    publicar("epen", df, bronze_epen, silver_epen, BRONZE_EPEN, SILVER_EPEN)
+    publicar("epen", df, bronze_epen, silver_epen, BRONZE_EPEN, SILVER_EPEN, origen)

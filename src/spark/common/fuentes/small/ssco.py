@@ -74,11 +74,13 @@ def silver_ssco(df):
 
 def preparar(publicar):
     # Lista oficial de SUNAT; se reemplaza en raw/ssco/ cuando SUNAT la actualiza.
+    origen = f"{RAW_SSCO}/sujesincapacidadOperativa.xlsx"
     publicar(
         "ssco",
-        wr.s3.read_excel(f"{RAW_SSCO}/sujesincapacidadOperativa.xlsx"),
+        wr.s3.read_excel(origen),
         bronze_ssco,
         silver_ssco,
         BRONZE_SSCO,
         SILVER_SSCO,
+        origen,
     )

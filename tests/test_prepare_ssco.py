@@ -198,6 +198,9 @@ def test_publicar_lee_silver_desde_bronze(monkeypatch):
         lambda df: df[df["v"] > 10],
         "s3://b/x",
         "s3://s/x",
+        "s3://r/x.csv",
     )
     assert escritos["s3://b/x"]["v"].tolist() == [10, 20]
+    assert set(escritos["s3://b/x"]["_source_file"]) == {"s3://r/x.csv"}
     assert escritos["s3://s/x"]["v"].tolist() == [20]
+    assert "_source_file" not in escritos["s3://s/x"].columns

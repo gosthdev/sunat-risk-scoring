@@ -14,11 +14,15 @@ detiene el job en validación y no llega a Silver.
 import json
 from pathlib import Path
 
+from bronze_io import COLUMNAS_LINAJE
 from pyspark.sql.types import StructType
 from schema_definitions import ORDENES_COMPRA_SCHEMA, PADRON_RUC_SCHEMA
 
 # Columnas que Spark agrega al leer carpetas Hive-style (anio=.../mes=...).
 COLUMNAS_PARTICION = ("anio", "mes")
+
+# Extras que bronze agrega a toda fuente y no son parte del contrato de la fuente.
+COLUMNAS_EXTRA_BRONZE = COLUMNAS_PARTICION + COLUMNAS_LINAJE
 
 # nombre -> (versión del contrato, esquema). Cambiar un esquema obliga a
 # subir la versión y regenerar contracts/ con scripts/export_contracts.py.
@@ -66,12 +70,12 @@ def exportar_contratos(directorio: Path) -> list[Path]:
 def validar_esquema(
     leido: StructType,
     nombre: str,
-    columnas_extra_permitidas: tuple[str, ...] = COLUMNAS_PARTICION,
+    columnas_extra_permitidas: tuple[str, ...] = COLUMNAS_EXTRA_BRONZE,
 ) -> None:
     """Falla con ContratoEsquemaError si `leido` no cumple el contrato `nombre`.
 
     Compara nombre y tipo de cada columna (la nulabilidad no cuenta: Parquet
-    la relaja al leer). Las columnas de partición son extras permitidas.
+    la relaja al leer). Las columnas de partición y de linaje son extras permitidas.
     """
     version, esperado = CONTRATOS[nombre]
     esperado_por_nombre = {c.name: c.dataType.simpleString() for c in esperado.fields}
