@@ -68,8 +68,8 @@ Los buckets son `raw`, `bronze`, `silver`, `gold` y `artifacts`.
 - **Publicación en dos pasos.** Los steps 02–05 escriben en `_staging/` y se
   publican a la ruta viva solo si el job termina bien (`sync --delete`). Un job
   fallido se reintenta y, si persiste, no toca lo ya publicado.
-- **Cuarentena, no descarte.** Filas con esquema inválido, años fuera de rango o
-  RUC inválido se separan con su motivo; si la tasa por RUC supera
+- **Cuarentena, no descarte.** Filas con esquema inválido (bronze), años fuera de rango o
+  RUC inválido (silver) se separan con su motivo; si la tasa por RUC supera
   `MAX_TASA_CUARENTENA_RUC` (0.5) el job aborta antes de escribir Silver.
 - **Executors según el volumen.** `maxExecutors = ceil(GB del RAW / 9)`, entre 2 y 16
   (`MAX_EXECUTORS_CAP`), por el tope de 68 vCPU de la aplicación EMR.

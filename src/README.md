@@ -160,6 +160,14 @@ Los workflows ejecutan las tareas en runners seguros asumiendo el rol IAM vía O
   pendiente antes de cerrar el diseño de la normalización).
 
 - **Cuarentena en Bronze:** `01_ingest_bronze.py` separa a
-  `bronze/quarantine/` tanto las filas que no calzan con el esquema
-  esperado como las filas de Órdenes de Compra con años de fecha fuera de
-  rango (años 2202/8202 detectados en los datos).
+  `bronze/quarantine/` solo las filas que no calzan con el esquema esperado.
+  Las órdenes con años de fecha fuera de rango (2202/8202 detectados en los
+  datos) se validan en Silver, después de deduplicar, y van a
+  `silver/quarantine_ordenes_compra/` con motivo `fecha_fuera_de_rango`.
+
+- **Linaje en Bronze:** toda fila de bronze (también las de las fuentes chicas)
+  trae `_source_file`, `_ingested_at` y `_run_id` (`COLUMNAS_LINAJE` en
+  `bronze_io.py`). Son extras permitidos del contrato de esquema y Silver los
+  descarta. `_run_id` es el `GITHUB_RUN_ID` de la corrida (el orquestador lo pasa
+  al driver de EMR); fuera de CI es `local`, o el applicationId de Spark en bronze Spark. En Ingresos Tributarios `_source_file` es la carpeta de
+  raw, porque según el caso se lee el CSV tabular o se transforma el Excel.
