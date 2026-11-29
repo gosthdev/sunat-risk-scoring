@@ -4,7 +4,6 @@ import json
 import re
 
 import numpy as np
-import pandas as pd
 
 from src.models.evaluation.metrics import (
     _bootstrap_pr_auc_ci,
@@ -12,39 +11,6 @@ from src.models.evaluation.metrics import (
 )
 from src.models.export_outputs import _resolver_git_commit
 from src.models.launch_manual import SAGEMAKER_METRIC_DEFINITIONS
-from src.models.train import construir_pipeline_preprocesamiento
-
-
-def test_imputacion_mediana_con_bandera_de_nulo():
-    df = pd.DataFrame(
-        {
-            "monto_total_soles": [10.0, np.nan, 30.0, 50.0],
-            "pct_ordenes_anuladas": [0.1, 0.2, np.nan, 0.4],
-        }
-    )
-    prep = construir_pipeline_preprocesamiento(list(df.columns), [], es_lr=False).fit(
-        df
-    )
-    out = prep.transform(df)
-    assert not np.isnan(out).any()
-    # 2 columnas + 2 banderas de nulo
-    assert out.shape[1] == 4
-    names = list(prep.get_feature_names_out())
-    assert any("missingindicator" in n for n in names)
-
-
-def test_tope_de_categorias_por_variable():
-    n = 200
-    df = pd.DataFrame(
-        {
-            "departamento": [f"D{i % 40}" for i in range(n)],
-            "ciiu_principal": [f"C{i % 60}" for i in range(n)],
-        }
-    )
-    prep = construir_pipeline_preprocesamiento([], list(df.columns)).fit(df)
-    names = list(prep.get_feature_names_out())
-    assert sum(n.startswith("cat_departamento") for n in names) <= 25
-    assert sum(n.startswith("cat_ciiu_principal") for n in names) <= 30
 
 
 def test_regex_c5_fold_unico():

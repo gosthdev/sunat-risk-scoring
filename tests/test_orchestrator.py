@@ -31,15 +31,11 @@ def test_cargar_configuracion_valida():
     assert "dataset_version" in config
     assert "seed" in config
     assert "experiments" in config
-    assert len(config["experiments"]) >= 6
+    assert len(config["experiments"]) == 8
 
     ids = [e["id"] for e in config["experiments"]]
-    assert "E1" in ids
-    assert "E2" in ids
-    assert "E3" in ids
-    assert "E4" in ids
-    assert "E5" in ids
-    assert "E6" in ids
+    assert ids == ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"]
+    assert {e["model_name"] for e in config["experiments"]} == {"LR", "DT", "RF", "GBT"}
 
 
 def test_cargar_configuracion_invalida():
@@ -417,19 +413,19 @@ def test_campeon_nunca_es_un_benchmark_con_fuga():
     assert campeon["retador_id"] == "E10"
 
 
-def test_cb_sin_pesos_gana_por_recall_aunque_tenga_menor_pr_auc():
+def test_gbt_sin_pesos_gana_por_recall_aunque_tenga_menor_pr_auc():
     resultados = [
         _resultado("E1", "LR", "V2", "si", 0.50, recall=0.20),
-        _resultado("E12", "CB", "V2", "no", 0.40, recall=0.25),
+        _resultado("E14", "GBT", "V2", "no", 0.40, recall=0.25),
     ]
     campeon = seleccionar_modelo_campeon(resultados)
-    assert campeon["campeon_id"] == "E12"
-    assert campeon["campeon_model"] == "CB"
+    assert campeon["campeon_id"] == "E14"
+    assert campeon["campeon_model"] == "GBT"
     assert campeon["campeon_recall_1pct"] == 0.25
     assert campeon["campeon_pr_auc"] == 0.40
     assert campeon["retador_id"] == "E1"
     assert campeon["retador_recall_1pct"] == 0.20
-    for texto in ("E12", "E1 ", "0.2500", "0.2000", "0.4000", "0.5000"):
+    for texto in ("E14", "E1 ", "0.2500", "0.2000", "0.4000", "0.5000"):
         assert texto.strip() in campeon["justificacion"]
 
 
@@ -465,7 +461,7 @@ def test_resultado_desde_record_lee_el_recall_al_1pct():
         }
     }
     out = resultado_desde_record(
-        {"id": "E12", "model_name": "CB"}, "run", record, 1.0, "r", "p"
+        {"id": "E14", "model_name": "GBT"}, "run", record, 1.0, "r", "p"
     )
     assert out["cv_recall_1pct_mean"] == 0.21
     assert out["cv_recall_1pct_std"] == 0.02
@@ -473,13 +469,13 @@ def test_resultado_desde_record_lee_el_recall_al_1pct():
 
 def test_empate_total_gana_lr():
     resultados = [
-        _resultado("E12", "CB", "V2", "no", 0.40, recall=0.25),
+        _resultado("E14", "GBT", "V2", "no", 0.40, recall=0.25),
         _resultado("E1", "LR", "V2", "si", 0.40, recall=0.25),
         _resultado("E2", "DT", "V2", "si", 0.40, recall=0.25),
     ]
     campeon = seleccionar_modelo_campeon(resultados)
     assert campeon["campeon_id"] == "E1"
-    assert campeon["retador_id"] == "E12"
+    assert campeon["retador_id"] == "E14"
 
 
 def test_un_solo_candidato_gana_sin_retador():
@@ -517,10 +513,10 @@ def test_sin_candidatos_v2_no_hay_campeon():
 def test_leaderboard_ordena_por_recall_y_las_filas_cuadran_con_la_cabecera():
     resultados = [
         _resultado("E1", "LR", "V2", "si", 0.50, recall=0.20),
-        _resultado("E12", "CB", "V2", "no", 0.40, recall=0.25),
+        _resultado("E14", "GBT", "V2", "no", 0.40, recall=0.25),
         _resultado("E3", "LR", "V1", "si", 0.90, recall=0.10),
         _resultado("E7", "RF", "V2", "si", 0.0, status="FAILED"),
-        _resultado("E8", "HGB", "V2", "si", 0.0, status="DISPATCHED"),
+        _resultado("E13", "GBT", "V2", "si", 0.0, status="DISPATCHED"),
     ]
     md = generar_leaderboard_markdown(
         resultados, seleccionar_modelo_campeon(resultados), "v1"
@@ -528,7 +524,7 @@ def test_leaderboard_ordena_por_recall_y_las_filas_cuadran_con_la_cabecera():
     filas = [linea for linea in md.splitlines() if linea.startswith("|")]
     assert len({linea.count("|") for linea in filas}) == 1
     assert filas[0].index("CV Recall@1 %") < filas[0].index("CV PR-AUC")
-    assert "`E12`" in filas[2] and "CHAMPION" in filas[2]
+    assert "`E14`" in filas[2] and "CHAMPION" in filas[2]
     assert "`E1`" in filas[3] and "Candidato Oficial" in filas[3]
     assert "`E3`" in filas[4] and "Benchmark Techo" in filas[4]
 
@@ -573,17 +569,8 @@ def test_record_viejo_con_mejor_pr_auc_no_pierde_por_no_traer_recall():
     # Corrida reanudada: E1 viene de un record sin recall. Se decide todo por PR-AUC.
     resultados = [
         _resultado("E1", "LR", "V2", "si", 0.6),
-        _resultado("E17", "CB", "V2", "no", 0.2, recall=0.4),
+        _resultado("E13", "GBT", "V2", "no", 0.2, recall=0.4),
     ]
     campeon = seleccionar_modelo_campeon(resultados)
     assert campeon["campeon_id"] == "E1"
     assert "solo por PR-AUC" in campeon["justificacion"]
-
-
-def test_cv_temporal_no_compite_por_el_campeonato():
-    temporal = _resultado("E5T", "LR", "V2", "no", 0.9, recall=0.9)
-    temporal["cv_esquema"] = "temporal"
-    resultados = [temporal, _resultado("E5", "LR", "V2", "no", 0.5, recall=0.3)]
-    campeon = seleccionar_modelo_campeon(resultados)
-    assert campeon["campeon_id"] == "E5"
-    assert campeon["retador_id"] == "N/A"

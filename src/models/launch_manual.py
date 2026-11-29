@@ -160,7 +160,6 @@ def lanzar_orquestador_sagemaker(
     experiments: str = "ALL",
     dataset_version: str = "v1",
     instance_type: str = "ml.m5.4xlarge",
-    n_jobs: int = 3,
     max_runtime_seconds: int = 432000,
     volume_size_gb: int = 100,
     role_arn: str | None = None,
@@ -229,7 +228,6 @@ def lanzar_orquestador_sagemaker(
             "gold_bucket": bucket,
             "publicar_s3": "si",
             "reanudar": "si",
-            "n_jobs": str(n_jobs),
         },
     )
 
@@ -245,7 +243,7 @@ def parse_args():
         help="Identificador de la corrida (e.g. ssco-run-E1-lr-v2-w1)",
     )
     parser.add_argument(
-        "--model_name", type=str, choices=["LR", "DT", "RF", "HGB", "CB"], required=True
+        "--model_name", type=str, choices=["LR", "DT", "RF", "GBT"], required=True
     )
     parser.add_argument("--variant", type=str, choices=["V1", "V2"], default="V2")
     parser.add_argument("--usa_pesos", type=str, choices=["si", "no"], default="si")

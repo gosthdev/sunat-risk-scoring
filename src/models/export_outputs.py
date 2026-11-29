@@ -15,7 +15,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-import sklearn
 
 
 def _clean_float(val: Any, decimals: int = 4) -> float:
@@ -47,8 +46,7 @@ def _resolver_git_commit() -> str:
 
 def exportar_predicciones_y_run_record(
     df_all: pd.DataFrame,
-    X_all: pd.DataFrame,
-    best_pipeline: Any,
+    scores: Any,
     args: Any,
     cv_mean: float,
     cv_folds_scores: list[float],
@@ -58,16 +56,20 @@ def exportar_predicciones_y_run_record(
     best_params: dict[str, Any],
     grilla_probada: dict[str, Any] | None = None,
     git_commit: str | None = None,
-    version_sklearn: str | None = None,
+    version_spark: str | None = None,
     cv_recall_1pct_mean: float | None = None,
     cv_recall_1pct_std: float | None = None,
 ) -> dict[str, Any]:
-    """Genera y exporta el Parquet de predicciones (C2) y el archivo run_record.json (C3)."""
-    git_commit = git_commit or _resolver_git_commit()
-    version_sklearn = version_sklearn or sklearn.__version__
+    """Genera y exporta el Parquet de predicciones (C2) y el archivo run_record.json (C3).
 
-    # 1. Calcular predicciones de probabilidad sobre toda la población
-    probs = best_pipeline.predict_proba(X_all)[:, 1]
+    `scores` es la probabilidad de SSCO de cada fila de `df_all`, en el mismo orden.
+    """
+    git_commit = git_commit or _resolver_git_commit()
+    if version_spark is None:
+        import pyspark
+
+        version_spark = pyspark.__version__
+    probs = np.asarray(scores, dtype=float)
 
     # Resolver columna RUC de forma robusta
     ruc_col = (
@@ -162,7 +164,7 @@ def exportar_predicciones_y_run_record(
         "ruta_modelo": os.path.join(args.model_dir, "model.tar.gz"),
         "ruta_predicciones": out_preds_path,
         "semilla": int(args.seed),
-        "version_sklearn": version_sklearn,
+        "version_spark": version_spark,
         "n_features_transformadas": int(n_features_trans),
         "segundos_entrenamiento": _clean_float(elapsed_time, 2),
         "metricas_cv": {
