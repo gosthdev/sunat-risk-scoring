@@ -7,7 +7,7 @@ export const supabase = createClient(
 
 export type Estado =
   | 'firmada' | 'error_subida' | 'subida' | 'encolada' | 'intake' | 'pendientes'
-  | 'bronze' | 'silver' | 'completada' | 'rechazada' | 'duplicada' | 'error'
+  | 'bronze' | 'silver' | 'gold' | 'inferencia' | 'completada' | 'rechazada' | 'duplicada' | 'error'
 
 export interface Carga {
   id: string
