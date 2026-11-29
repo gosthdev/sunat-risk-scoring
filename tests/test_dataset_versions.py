@@ -4,6 +4,7 @@ import unittest
 
 from dataset_versions import (
     VERSION_CORTES,
+    cortes_inferencia,
     fecha_de_version,
     mes_de_version,
     parse_cortes,
@@ -34,6 +35,14 @@ class TestDatasetVersions(unittest.TestCase):
         for malo in ("2025:2025-06-30", "202513:2025-06-30", "202506:30-06-2025"):
             with self.assertRaises(ValueError):
                 parse_cortes(malo)
+
+    def test_cortes_inferencia_solo_meses_nuevos(self):
+        self.assertEqual(
+            cortes_inferencia(["202601", "202603", "202604", 202602, "202604"]),
+            [("202604", "2026-04-30")],
+        )
+        self.assertEqual(cortes_inferencia(["202602"]), [])
+        self.assertEqual(cortes_inferencia(["202702"]), [("202702", "2027-02-28")])
 
     def test_mes_de_version(self):
         self.assertEqual(mes_de_version("v1"), "202506")

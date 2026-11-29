@@ -25,7 +25,7 @@ Uso: spark-submit --py-files common.zip 03_feature_gold.py
 import sys
 from functools import reduce
 
-from dataset_versions import parse_cortes
+from dataset_versions import cortes_inferencia, parse_cortes
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import (
     coalesce,
@@ -514,6 +514,17 @@ def main():
     spark = create_spark_session("03_feature_gold")
     try:
         padron_silver = spark.read.parquet(SILVER_PADRON_RUC)
+        meses_padron = [
+            r[0]
+            for r in _con_mes_referencia(padron_silver)
+            .select("mes_referencia")
+            .distinct()
+            .collect()
+        ]
+        # Meses subidos después del último corte de entrenamiento: solo para inferencia.
+        cortes = cortes + [
+            c for c in cortes_inferencia(meses_padron) if c[0] not in dict(cortes)
+        ]
         ordenes = spark.read.parquet(SILVER_ORDENES_COMPRA)
         pricos = build_prico_flag(spark)
         see = spark.read.parquet(SILVER_SEE)
