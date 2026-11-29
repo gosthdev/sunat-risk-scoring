@@ -142,6 +142,8 @@ ALL_STEPS=(
 # Steps que solo se ejecutan si se piden con --only-steps (no forman parte del pipeline base).
 OPTIONAL_STEPS=(
   "06_dataset_curado"
+  "07_dataset_inferencia"
+  "08_inferencia"
 )
 KNOWN_STEPS=("${ALL_STEPS[@]}" "${OPTIONAL_STEPS[@]}")
 
@@ -254,6 +256,9 @@ step_outputs() {
     03_feature_gold) echo "$GOLD_BUCKET gold ruc_features 0 - completa" ;;
     04_regional_gold) echo "$GOLD_BUCKET gold regional_summary 0 - completa" ;;
     05_scoring_dataset_gold) echo "$GOLD_BUCKET gold scoring_dataset 0 - completa" ;;
+    # Opcionales: sin meses de inferencia (07) o sin modelo (08) el job sale 0 sin escribir nada.
+    07_dataset_inferencia) echo "$GOLD_BUCKET gold inference_inputs 1 - completa" ;;
+    08_inferencia) echo "$GOLD_BUCKET gold inferencias 1 - completa" ;;
   esac
 }
 
