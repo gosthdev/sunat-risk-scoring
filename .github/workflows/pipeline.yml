@@ -618,11 +618,17 @@ jobs:
           if [[ "${{ inputs.force == 'inferencia_dataset' || needs.gold-ruc.outputs.ran == 'true' }}" == "true" ]]; then
             FORCE_VAL="true"
           fi
+          # job06 solo existe tras entrenar: exigirlo siempre re-correría 07 en cada corrida.
+          M06=()
+          if aws s3 ls "s3://${GOLD_BUCKET}/_markers/job06_complete.json" >/dev/null 2>&1; then
+            M06=(--upstream-marker "s3://${GOLD_BUCKET}/_markers/job06_complete.json")
+          fi
           bash scripts/check_stage.sh \
             --stage inferencia_dataset \
             --marker-uri "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
             --files src/spark/jobs/07_dataset_inferencia.py "src/spark/common/*.py" \
             --upstream-marker "s3://${GOLD_BUCKET}/_markers/job03_complete.json" \
+            "${M06[@]}" \
             --gold-bucket "${GOLD_BUCKET}" \
             --force "$FORCE_VAL"
 
@@ -633,11 +639,16 @@ jobs:
       - name: Write marker
         if: steps.check.outputs.needs_run == 'true'
         run: |
+          M06=()
+          if aws s3 ls "s3://${GOLD_BUCKET}/_markers/job06_complete.json" >/dev/null 2>&1; then
+            M06=(--upstream-marker "s3://${GOLD_BUCKET}/_markers/job06_complete.json")
+          fi
           bash scripts/write_marker.sh \
             --stage inferencia_dataset \
             --marker-uri "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
             --files src/spark/jobs/07_dataset_inferencia.py "src/spark/common/*.py" \
-            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job03_complete.json"
+            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job03_complete.json" \
+            "${M06[@]}"
 
   # ============================================================================
   # ETAPA 5c: Inferencia (Job 08): puntúa con el modelo apuntado por model_artifacts/actual.json

@@ -104,6 +104,15 @@ jobs:
           set -euo pipefail
           bash src/spark/jobs/05_submit_spark_steps.sh --only-steps 06_dataset_curado
 
+      # Marcador que hace re-ejecutar el Job 07 (sus tasas TE salen de model_inputs).
+      - name: Write job06 marker
+        if: steps.check.outputs.needs_build == 'true'
+        run: |
+          bash scripts/write_marker.sh \
+            --stage dataset_curado \
+            --marker-uri "s3://${GOLD_BUCKET}/_markers/job06_complete.json" \
+            --files src/spark/jobs/06_dataset_curado.py "src/spark/common/*.py"
+
       # El crawler del pipeline corre antes que el Job 06: sin esto Athena no ve la versión nueva.
       - name: Refresh model_inputs table in Athena
         if: steps.check.outputs.needs_build == 'true'
