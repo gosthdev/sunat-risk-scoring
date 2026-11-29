@@ -79,22 +79,21 @@ def test_cargar_run_records_desde_directorio(mock_run_record_valido):
 
 
 def test_verificar_completitud_matriz():
+    # E10 y E11 no cuentan como E1: el id se compara como token.
     records_incompletos = [
-        {"run_id": "run_E1_LR_V2"},
-        {"run_id": "run_E2_DT_V2"},
-        {"run_id": "run_E3_LR_V1"},
+        {"run_id": "ssco-run-E10-gbt-v2-w1-123"},
+        {"run_id": "ssco-run-E11-rf-v2-w1-123"},
+        {"run_id": "ssco-run-E3-dt-v2-w1-123"},
+        {"run_id": "ssco-run-E7-gbt-v2-w1-123"},
+        {"run_id": "ssco-run-E8-gbt-v2-w0-123"},
     ]
     check = verificar_completitud_matriz(records_incompletos)
     assert check["completas"] is False
-    assert set(check["faltantes"]) == {"E4", "E5", "E6"}
+    assert set(check["faltantes"]) == {"E1", "E2", "E4", "E5", "E6"}
 
     records_completos = [
-        {"run_id": "E1_lr_v2"},
-        {"run_id": "E2_dt_v2"},
-        {"run_id": "E3_lr_v1"},
-        {"run_id": "E4_dt_v1"},
-        {"run_id": "E5_lr_v2_unweighted"},
-        {"run_id": "E6_dt_v2_unweighted"},
+        {"run_id": f"ssco-run-{e}-x-v2-w1-123"}
+        for e in ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"]
     ]
     check_ok = verificar_completitud_matriz(records_completos)
     assert check_ok["completas"] is True

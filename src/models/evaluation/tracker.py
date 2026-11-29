@@ -13,6 +13,7 @@ Funcionalidades:
 import glob
 import json
 import os
+import re
 from typing import Any
 
 import pandas as pd
@@ -27,7 +28,7 @@ CAMPOS_OBLIGATORIOS_C3 = [
     "metricas_cv",
 ]
 
-CORRIDAS_OFICIALES_ESPERADAS = ["E1", "E2", "E3", "E4", "E5", "E6"]
+CORRIDAS_OFICIALES_ESPERADAS = ["E1", "E2", "E3", "E4", "E5", "E6", "E7", "E8"]
 
 
 def validar_run_record(record: dict[str, Any]) -> tuple[bool, list[str]]:
@@ -108,7 +109,9 @@ def verificar_completitud_matriz(
     corridas_esperadas: list[str] | None = None,
 ) -> dict[str, Any]:
     """
-    Verifica si todas las corridas oficiales (E1 a E6) están presentes.
+    Verifica si todas las corridas oficiales de la matriz están presentes.
+
+    El id se busca como token: "E1" no coincide con "E10" ni "E11".
     """
     if corridas_esperadas is None:
         corridas_esperadas = CORRIDAS_OFICIALES_ESPERADAS
@@ -117,7 +120,7 @@ def verificar_completitud_matriz(
     for r in records:
         run_id = str(r.get("run_id", "")).strip()
         for esperada in corridas_esperadas:
-            if esperada in run_id.upper():
+            if re.search(rf"(?<![A-Z0-9]){esperada}(?![0-9])", run_id.upper()):
                 encontradas.add(esperada)
                 break
 

@@ -10,7 +10,7 @@
 ### A. Grano y Formulación del Problema
 El objetivo central del sistema predictivo es mitigar el fraude tributario asociado a empresas de fachada o instrumentales que emiten comprobantes de pago falsos sin contar con infraestructura económica real, clasificadas bajo el régimen legal peruano como **Sujetos sin Capacidad Operativa (SSCO)** (Decreto Legislativo N.º 1532, 2022).
 
-Para modelar este fenómeno analíticamente en una arquitectura de Big Data y Machine Learning (PySpark en EMR para curado y scikit-learn en Amazon SageMaker para modelado), se define un problema de **aprendizaje supervisado de clasificación binaria y ordenamiento de riesgo (ranking)** con un grano estricto de:
+Para modelar este fenómeno analíticamente en una arquitectura de Big Data y Machine Learning (PySpark en EMR para curado y Spark MLlib en Amazon SageMaker para modelado), se define un problema de **aprendizaje supervisado de clasificación binaria y ordenamiento de riesgo (ranking)** con un grano estricto de:
 $$\text{Grano} = 1 \text{ fila por cada RUC único (Registro Único de Contribuyentes)}$$
 
 El modelo no busca dictar sentencias administrativas irrevocables, sino generar un puntaje de propensión continuo $S_i \in [0, 1]$ y un ranking de riesgo ordinal descendente $\text{rank}_i \in \{1, 2, \dots, N\}$ para priorizar las acciones de fiscalización y auditoría de campo de la administración tributaria dentro de su restricción presupuestaria y operativa (Hand, 2009).
@@ -75,101 +75,79 @@ En el corte de junio 2025 sobre el padrón depurado sin PRICOS, la cantidad de p
 
 ## 4.2.3 Modelado
 
-### A. Justificación de la Migración a Amazon SageMaker y scikit-learn (Decisión D5)
-En la arquitectura inicial del proyecto se contempló el uso de Apache Spark MLlib (Job 07) para el entrenamiento de los modelos predictivos. Sin embargo, tras consolidar y curar las características a grano contribuyente (1 fila por RUC, excluyendo PRICOS) en el Step 06 (`model_inputs`), el volumen de datos resultante sobre el padrón activo comprende aproximadamente 140,000 registros y 18 covariables primarias. Este volumen se almacena en Apache Parquet particionado con un peso total de apenas decenas de megabytes (~20 a 50 MB), un tamaño tabular que cabe holgadamente en la memoria RAM de una única instancia de cómputo.
+### A. Entrenamiento con Spark MLlib en Amazon SageMaker
+El modelo se implementa con **Apache Spark MLlib** (`src/models/train.py`). Tras el curado del Step 06 (`model_inputs`, 1 fila por RUC, sin PRICOS), lo que se ajusta en cada ronda es una muestra de todos los positivos más 200 negativos por positivo (~138 mil filas), un volumen que cabe en una sola máquina. Por eso Spark corre en **modo local** (`local[*]`) dentro de un SageMaker Training Job de una instancia (`ml.m5.4xlarge`), sobre la imagen oficial de scikit-learn: Java 17 llega por pip (`jdk4py`) y scikit-learn solo se usa para las métricas de evaluación. Las validaciones de cada fold se puntúan completas, con la prevalencia real.
 
-La ejecución de algoritmos lineales y basados en árboles en un clúster distribuido de Spark para datasets de esta escala tabular introduce penalizaciones técnicas y operativas sustanciales:
-1. **Sobrecarga de Red y Serialización (*Overhead* innecesario):** La coordinación distribuida entre nodos ejecutores (Driver-Executor RPC, gestión de micro-particiones y serialización de objetos JVM/PySpark) resulta órdenes de magnitud más lenta y costosa que el cálculo in-memory vectorizado en CPU mediante bibliotecas nativas de C/Cython.
-2. **Limitaciones en Pipelines Modernos:** Spark MLlib carece de soporte nativo flexible para técnicas estándar de preprocesamiento, tales como `OneHotEncoder(max_categories=30, handle_unknown="infrequent_if_exist")`, compresión logarítmica de distribuciones sesgadas (`Log1pTransformer`) combinada con pipelines heterogéneos (`ColumnTransformer`), y manejo directo de particiones predefinidas (`PredefinedSplit`).
-3. **Eficiencia de Costos y Agilidad Operativa:** Un trabajo de entrenamiento en AWS SageMaker (`ml.m5.xlarge`) con imagen oficial de scikit-learn ejecuta la búsqueda de hiperparámetros con 5 folds en menos de 25 segundos a un costo marginal inferior a $0.05 USD, frente a los minutos de provisión y el elevado costo por hora de un clúster EMR completo.
-
-Por tales motivos, mediante la **Decisión Arquitectural D5**, se eliminó el Job 07 de Spark MLlib y se migró todo el pipeline de modelado a **scikit-learn en Amazon SageMaker** (`src/models/train.py`), garantizando determinismo matemático, trazabilidad de hiperparámetros y total reproducibilidad.
-
-### B. Arquitectura del Pipeline en scikit-learn
-Para asegurar reproducibilidad estricta y prevenir cualquier fuga de información desde el conjunto de prueba (`test`) hacia el de entrenamiento (`train`), todo el flujo de transformación y estimación se encapsula en un pipeline unificado de scikit-learn orquestado mediante `ColumnTransformer`:
+### B. Arquitectura del Pipeline en MLlib
+Para asegurar reproducibilidad y prevenir fuga desde `test` (o desde el fold de validación) hacia lo que se ajusta, cada ajuste arma un `Pipeline` de MLlib cuyas constantes (medianas, topes, categorías) salen solo de los datos de ese ajuste:
 
 ```
                     ┌─────────────────────────────────────────────────────┐
-                    │            model_inputs (Split: Train)              │
-                    │               (Grano: 1 fila por RUC)               │
+                    │   model_inputs (train de la ronda, submuestreado)   │
+                    │  + te_ciiu, te_ciiu_depto, te_cohorte_ruc (fuera    │
+                    │    de fold, calculadas sobre la población completa) │
                     └──────────────────────────┬──────────────────────────┘
                                                │
                                                ▼
                     ┌─────────────────────────────────────────────────────┐
-                    │       ColumnTransformer (Preprocesamiento)          │
+                    │ SQLTransformer: banderas de nulo, winsor p99.5      │
+                    │ (solo LR), log1p en montos/conteos, "DESCONOCIDO"   │
                     └──────────────┬───────────────────────┬──────────────┘
                                    │                       │
            [Variables Numéricas]   │                       │   [Variables Categóricas]
                                    ▼                       ▼
          ┌──────────────────────────────────┐    ┌──────────────────────────────────┐
-         │        Log1pTransformer()        │    │         SimpleImputer()          │
-         │  (Compresión de sesgo monetario) │    │   (fill_value="DESCONOCIDO")     │
-         └─────────────────┬────────────────┘    └─────────────────┬────────────────┘
-                           │                                       │
-                           ▼                                       ▼
-         ┌──────────────────────────────────┐    ┌──────────────────────────────────┐
-         │         SimpleImputer()          │    │         OneHotEncoder()          │
-         │       (strategy="median")        │    │      (max_categories=30,         │
-         └─────────────────┬────────────────┘    │ handle_unknown="infrequent_... ) │
+         │      Imputer(strategy=median)    │    │  StringIndexer(frequencyDesc,    │
+         └─────────────────┬────────────────┘    │  handleInvalid=keep) + tope de   │
+                           │                     │  categorías (25 depto., 30 resto)│
+                           │                     │  + OneHotEncoder                 │
                            │                     └─────────────────┬────────────────┘
-                           ▼                                       │
-         ┌──────────────────────────────────┐                      │
-         │    StandardScaler() (Solo LR)    │                      │
-         │    (Centrado y varianza unitaria)│                      │
-         └─────────────────┬────────────────┘                      │
-                           │                                       │
                            └───────────────────┬───────────────────┘
-                                               │
                                                ▼
                     ┌─────────────────────────────────────────────────────┐
-                    │           Features Transformadas Concatenadas       │
+                    │  VectorAssembler  →  StandardScaler (solo LR)       │
                     └──────────────────────────┬──────────────────────────┘
-                                               │
                                                ▼
                     ┌─────────────────────────────────────────────────────┐
-                    │    Estimator: LogisticRegression / DecisionTree     │
-                    │     (class_weight="balanced" si usa_pesos="si")     │
+                    │ LogisticRegression / DecisionTree / RandomForest /  │
+                    │ GBTClassifier (weightCol balanceado si usa_pesos)   │
                     └─────────────────────────────────────────────────────┘
 ```
 
-> **Justificación del Uso de StandardScaler en LogisticRegression:** En scikit-learn, la función de costo regularizada (penalización L2) evalúa la suma cuadrática de los coeficientes $\sum \beta_j^2$. Si las variables no están estandarizadas, aquellas con escalas numéricas astronómicas (e.g. `monto_total_soles`) recibirían una penalización artificialmente desproporcionada respecto a ratios o conteos. Por consiguiente, el pipeline de scikit-learn incorpora `StandardScaler()` exclusivamente previo a `LogisticRegression`, garantizando equidad en la penalización y comparabilidad directa en la extracción de coeficientes de explicabilidad. Para el `DecisionTreeClassifier` se prescinde del escalador, pues los árboles de decisión son estrictamente invariantes ante transformaciones monótonas de las variables.
+El modelo final se guarda como `PipelineModel` junto con las tablas de target encoding (parquet) en `model.tar.gz`.
+
+> **Justificación del uso de StandardScaler en LogisticRegression:** la penalización L2 (`regParam`) suma los coeficientes al cuadrado; sin estandarizar, las variables de escala muy grande (p. ej. `monto_total_soles`) quedarían penalizadas de forma desproporcionada. Por eso el pipeline estandariza solo antes de `LogisticRegression` (con `standardization=false` en el estimador, para no hacerlo dos veces). Los árboles son invariantes ante transformaciones monótonas y prescinden del escalador.
 
 ### C. Tratamiento del Desbalance: Pesos de Clase vs. Algoritmos de Resampling
-En escenarios con prevalencia ínfima ($\pi < 0.55\%$), se adoptó **pesos de clase inversos a la frecuencia** (`class_weight='balanced'`) en lugar de sobremuestreo sintético (SMOTE; Chawla et al., 2002):
-$$w_{y=1} = \frac{N_{\text{total}}}{2 \cdot N_{\text{pos}}} \approx 90 - 100, \quad w_{y=0} = \frac{N_{\text{total}}}{2 \cdot N_{\text{neg}}} \approx 0.5$$
+En escenarios con prevalencia ínfima ($\pi < 0.55\%$), se adoptó **pesos de clase inversos a la frecuencia** (columna `weightCol`, calculada sobre la muestra que se ajusta) en lugar de sobremuestreo sintético (SMOTE; Chawla et al., 2002):
+$$w_{y=1} = \frac{N_{\text{total}}}{2 \cdot N_{\text{pos}}}, \quad w_{y=0} = \frac{N_{\text{total}}}{2 \cdot N_{\text{neg}}}$$
 - **Justificación Metodológica:** Técnicas como SMOTE sintetizan instancias artificiales interpolando entre k-vecinos más cercanos. En espacios de alta dimensionalidad con atributos categóricos (CIIU, departamento, tipo de contribuyente), la interpolación sintética genera entidades fantasma con combinaciones económicas irreales e inexistentes en el ecosistema tributario nacional.
-- Los pesos de clase se aplican **exclusivamente a la función de pérdida del estimador durante el entrenamiento** y nunca alteran las probabilidades a posteriori ni el cálculo del ranking, preservando intacta la distribución poblacional real sobre el evaluador de métricas.
+- Los pesos de clase se aplican **exclusivamente a la función de pérdida del estimador durante el entrenamiento** y nunca alteran el cálculo del ranking, preservando intacta la distribución poblacional real sobre el evaluador de métricas.
 
-### D. Esquema de Validación Cruzada: PredefinedSplit sobre 5 Folds Estratificados por RUC
+### D. Esquema de Validación Cruzada: 5 Folds Predefinidos por RUC
 Se descarta cualquier partición aleatoria ingenua. La estrategia de validación se fundamenta en:
 1. **Partición 80% Train / 20% Test:** Conducida por un hash determinista con semilla fija ($42$) en el Step 06. El conjunto de prueba (`test`) permanece estrictamente bajo llave (*hold-out*, identificado con `fold = -1`) y jamás interviene en la selección de hiperparámetros ni en el ajuste de transformadores.
-2. **Validación Cruzada con PredefinedSplit:** Dentro del subconjunto `train`, se emplean los 5 folds estratificados ($0$ a $4$) precalculados de manera reproducible en el pipeline de datos curados. `GridSearchCV` se parametriza con `PredefinedSplit(test_fold=folds_train)`, garantizando que exactamente las mismas particiones evalúen cada combinación de hiperparámetros sin regeneración estocástica de particiones en memoria.
+2. **Validación cruzada con folds predefinidos:** dentro de `train` se usan los 5 folds ($0$ a $4$) precalculados en el Step 06. Para cada combinación de hiperparámetros se ajusta con 4 folds y se valida el quinto, siempre con las mismas particiones. En la ronda que valida el fold $j$, el target encoding trata esas filas como no vistas, así sus etiquetas no entran en las tasas que ve el ajuste.
 
-### E. Métrica de Optimización: PR-AUC (Average Precision) frente a ROC-AUC
+### E. Métrica de Optimización: Recall@1 % y PR-AUC (Average Precision) frente a ROC-AUC
 Siguiendo las demostraciones de Saito y Rehmsmeier (2015), en contextos de prevalencia ínfima ($\pi < 1\%$), el área bajo la curva ROC (**ROC-AUC**) es engañosamente optimista debido a la enorme masa de verdaderos negativos que comprime la tasa de falsos positivos ($\text{FPR} = \frac{\text{FP}}{\text{FP} + \text{TN}} \approx 0$).
 
-Por tanto, el `GridSearchCV` de scikit-learn se parametriza formalmente con:
-$$\text{scoring} = \text{"average_precision"} \quad (\text{PR-AUC / Average Precision})$$
-El área bajo la curva Precision-Recall concentra la penalización en los falsos positivos y falsos negativos directamente en relación con la clase minoritaria de interés, garantizando la selección de modelos con máxima precisión en los percentiles superiores de scoring.
+Por tanto, cada combinación se evalúa en la CV con el **recall en el 1 % de RUC con mayor score** (la capacidad de fiscalización) y, para desempatar, con el **PR-AUC (Average Precision)**. Con empates de score en el corte (hojas de un árbol), el recall es el valor esperado: las plazas restantes se reparten entre los empatados.
 
 ### F. Matriz Completa de Experimentos y Criterio de Selección
 
-| ID Corrida | Algoritmo | Variante Features | Pesos de Clase | Dataset | Prioridad | Propósito Metodológico |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **E1** | LR (L2, $C \in [0.01, 10.0]$) | **V2** | Sí | v1 | **MUST** | Candidato a modelo oficial (Lineal, interpretable, sin fuga). |
-| **E2** | DT (Prof. 3–6, Leaf 50–200) | **V2** | Sí | v1 | **MUST** | Candidato a modelo oficial (No lineal, reglas de negocio explícitas). |
-| **E3** | LR | **V1** | Sí | v1 | **MUST** | Benchmark techo superior (evaluación del sesgo de `Estado`/`Condicion`). |
-| **E4** | DT | **V1** | Sí | v1 | **MUST** | Benchmark techo superior no lineal. |
-| **E5** | LR | **V2** | No | v1 | **MUST** | Control de ablación para validar impacto del reponderamiento. |
-| **E6** | DT | **V2** | No | v1 | **MUST** | Control de ablación de pesos en árboles. |
-| **E7** | LR | **V2** | Sí | v2 | **SHOULD** | Análisis de sensibilidad temporal (corte diciembre 2025). |
-| **E8** | DT | **V2** | Sí | v2 | **SHOULD** | Análisis de sensibilidad temporal en árboles. |
+| ID Corrida | Algoritmo (MLlib) | Variante Features | Pesos de Clase | Prioridad | Grilla |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **E1** / **E2** | LR | **V2** | Sí / No | **MUST** | `regParam` ∈ {2.4e-4, 7.2e-5, 2.4e-5, 7.2e-6} (≈ $C$ ∈ {0.03, 0.1, 0.3, 1}) |
+| **E3** / **E4** | DT | **V2** | Sí / No | **MUST** | `maxDepth` ∈ {5, 6, 8} × `minInstancesPerNode` ∈ {50, 200} × `impurity` ∈ {gini, entropy} |
+| **E5** / **E6** | RF | **V2** | Sí / No | **SHOULD** | 300 árboles × `maxDepth` ∈ {8, 16} × `minInstancesPerNode` ∈ {50, 200} |
+| **E7** / **E8** | GBT | **V2** | Sí / No | **SHOULD** | 200 iteraciones × `stepSize` ∈ {0.05, 0.1} × `maxDepth` ∈ {4, 5} |
 
-**Regla de Decisión para la Elección del Modelo Oficial:**
-1. Se comparan exclusivamente las corridas de la **Variante V2 con pesos de clase (E1 vs. E2)** sobre la media de PR-AUC obtenida en la validación cruzada de 5 folds ($\overline{\text{PR-AUC}}_{\text{CV}}$).
-2. Si $\overline{\text{PR-AUC}}_{\text{CV}}(\text{LR}) \ge \overline{\text{PR-AUC}}_{\text{CV}}(\text{DT})$, se selecciona **Regresión Logística (E1)** como modelo oficial debido a su estabilidad asintótica y parsimonia.
-3. Si $\overline{\text{PR-AUC}}_{\text{CV}}(\text{DT}) > \overline{\text{PR-AUC}}_{\text{CV}}(\text{LR})$, se selecciona **Árbol de Decisión (E2)**.
-4. En situación de empate estadístico, rige el principio de la Navaja de Ockham: se elige la Regresión Logística.
+**Regla de Decisión para la Elección del Modelo Oficial** (`seleccionar_modelo_campeon`):
+1. Son candidatas las corridas V2 que terminaron con éxito, con o sin pesos.
+2. Gana el mayor recall@1 % medio en la validación cruzada.
+3. Si empatan, decide el mayor PR-AUC medio en la validación cruzada.
+4. Si siguen empatadas, rige la Navaja de Ockham: se elige la Regresión Logística.
 
 ---
 

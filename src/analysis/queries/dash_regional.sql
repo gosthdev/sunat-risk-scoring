@@ -3,35 +3,47 @@
 -- snapshot único (gold_regional_summary) y se repiten por run_id/split: en QuickSight usar MAX/AVG, no SUM.
 -- OJO: split='train' tiene scores inflados (el modelo se ajustó ahí); filtrar split='test' por defecto.
 -- Departamentos sin predicciones salen con run_id NULL.
--- experimento: id extraído del run_id (p.ej. 'E5'; NULL si el formato no coincide). es_ultima_corrida = 1 si
--- la corrida tiene la fecha más reciente de su (experimento, dataset_version) en model_runs.
+-- experimento: id extraído del run_id (p.ej. 'E5'); run_tag: sufijo numérico del run_id (la tanda de entrenamiento).
+-- es_ultima_corrida = 1 si la corrida pertenece al run_tag más reciente de su dataset_version.
+-- es_campeon = 1 para el campeón V2 de su run_tag (recall@1% de CV, luego AP de CV, luego LR).
 -- Fuente: sunat_ssco.gold_regional_summary, predictions, model_runs
 CREATE OR REPLACE VIEW sunat_ssco.dash_regional AS
-WITH runs AS (
-    -- shortcut: este CTE se repite en las 3 vistas dash_*; extraer a una vista común si se añade otra.
+WITH base AS (
+    -- shortcut: los CTE base/runs se repiten en las 3 vistas dash_*; extraer a una vista común si se añade otra.
     SELECT
-        x.run_id,
-        x.model_name,
-        x.variant,
-        x.dataset_version,
-        x.experimento,
+        run_id,
+        model_name,
+        variant,
+        dataset_version,
+        fecha,
+        REGEXP_EXTRACT(run_id, '^ssco-run-([^-]+)-', 1)   AS experimento,
+        REGEXP_EXTRACT(run_id, '-([0-9]+)$', 1)           AS run_tag,
+        metricas_cv.cv_recall_1pct_mean                   AS cv_recall_1pct_mean,
+        metricas_cv.cv_pr_auc_mean                        AS cv_pr_auc_mean
+    FROM sunat_ssco.model_runs
+),
+runs AS (
+    SELECT
+        b.*,
         CASE
-            WHEN ROW_NUMBER() OVER (
-                PARTITION BY COALESCE(x.experimento, x.run_id), x.dataset_version
-                ORDER BY x.fecha DESC, x.run_id DESC
+            WHEN b.run_tag = FIRST_VALUE(b.run_tag) OVER (
+                PARTITION BY b.dataset_version
+                ORDER BY b.fecha DESC, b.run_tag DESC
+            ) THEN 1
+            ELSE 0
+        END AS es_ultima_corrida,
+        -- Misma regla que seleccionar_modelo_campeon: recall@1% de CV, luego AP de CV, luego LR.
+        CASE
+            WHEN b.variant = 'V2' AND ROW_NUMBER() OVER (
+                PARTITION BY b.dataset_version, b.run_tag, b.variant
+                ORDER BY
+                    b.cv_recall_1pct_mean DESC NULLS LAST,
+                    b.cv_pr_auc_mean DESC NULLS LAST,
+                    CASE WHEN b.model_name = 'LR' THEN 0 ELSE 1 END
             ) = 1 THEN 1
             ELSE 0
-        END AS es_ultima_corrida
-    FROM (
-        SELECT
-            run_id,
-            model_name,
-            variant,
-            dataset_version,
-            fecha,
-            REGEXP_EXTRACT(run_id, '^ssco-run-([^-]+)-', 1) AS experimento
-        FROM sunat_ssco.model_runs
-    ) x
+        END AS es_campeon
+    FROM base b
 ),
 ranked AS (
     SELECT
@@ -73,7 +85,11 @@ SELECT
     r.variant,
     r.dataset_version,
     r.experimento,
+    r.run_tag,
     r.es_ultima_corrida,
+    r.es_campeon,
+    r.cv_recall_1pct_mean,
+    r.cv_pr_auc_mean,
     md.split,
     md.n_ruc_scoreados,
     md.n_ssco_reales,

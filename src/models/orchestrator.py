@@ -138,7 +138,6 @@ def resultado_desde_record(
         "cv_pr_auc_std": cv_std,
         "cv_recall_1pct_mean": recall_mean,
         "cv_recall_1pct_std": recall_std,
-        "cv_esquema": exp.get("cv_esquema") or "bloques",
         "cv_folds": fold_scores,
         "train_pr_auc": train_pr_auc,
         "overfit_gap": round(train_pr_auc - cv_mean, 4),
@@ -166,7 +165,6 @@ def ejecutar_experimento_runner(
     seed: int,
     dataset_version: str,
     run_tag: str = "",
-    n_jobs: int = 0,
 ) -> dict[str, Any]:
     """Ejecuta un experimento directamente en el entorno de cómputo local/runner."""
     exp_id = exp["id"]
@@ -211,18 +209,12 @@ def ejecutar_experimento_runner(
         record_file,
     ]
 
-    if n_jobs:
-        cli_args.extend(["--n_jobs", str(n_jobs)])
-
     param_grid = exp.get("hyperparameters", {}).get("param_grid")
     if param_grid and isinstance(param_grid, dict):
         cli_args.extend(["--param_grid_json", json.dumps(param_grid)])
 
     if exp.get("neg_ratio"):
         cli_args.extend(["--neg_ratio", str(int(exp["neg_ratio"]))])
-
-    if exp.get("cv_esquema"):
-        cli_args.extend(["--cv_esquema", str(exp["cv_esquema"])])
 
     t0 = time.time()
     try:
@@ -448,13 +440,10 @@ def seleccionar_modelo_campeon(
     4. Si siguen empatados, gana LR por parsimonia.
     El retador es el segundo de ese orden.
     """
-    # La CV temporal valida otros folds: sus métricas no son comparables con las demás.
     candidatos = [
         r
         for r in resultados
-        if r.get("status") == "SUCCESS"
-        and r.get("variant") == "V2"
-        and r.get("cv_esquema", "bloques") != "temporal"
+        if r.get("status") == "SUCCESS" and r.get("variant") == "V2"
     ]
     # Si algún candidato viene de un run_record sin recall (corrida reanudada), se
     # ordena a todos por PR-AUC: un recall ausente no es un recall 0.
@@ -660,12 +649,6 @@ def main(args_list: list[str] | None = None) -> int:
         help="Omitir experimentos cuyo run_record ya existe en S3 con el mismo run_tag",
     )
     parser.add_argument(
-        "--n_jobs",
-        type=int,
-        default=0,
-        help="Procesos paralelos de GridSearchCV (0 = valor por defecto de train.py)",
-    )
-    parser.add_argument(
         "--sagemaker_instance_type",
         type=str,
         default="ml.m5.4xlarge",
@@ -722,7 +705,6 @@ def main(args_list: list[str] | None = None) -> int:
                 experiments=args.experiments,
                 dataset_version=dataset_version,
                 instance_type=args.sagemaker_instance_type,
-                n_jobs=args.n_jobs or 3,
                 role_arn=args.role_arn or None,
                 gold_bucket=args.gold_bucket,
             )
@@ -779,7 +761,6 @@ def main(args_list: list[str] | None = None) -> int:
                 seed=seed,
                 dataset_version=dataset_version,
                 run_tag=args.run_tag,
-                n_jobs=args.n_jobs,
             )
             if publicar and res.get("status") == "SUCCESS":
                 try:

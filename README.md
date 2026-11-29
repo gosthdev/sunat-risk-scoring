@@ -82,19 +82,22 @@ Más detalle y limitaciones conocidas en [`src/README.md`](src/README.md).
 La matriz de experimentos está en `config/experiments.yml` (semilla 42, métrica de
 selección `average_precision`):
 
-- **E1–E6:** regresión logística (LR) y árbol de decisión (DT), con features V2
-  (sin fuga) y V1 (incluye Estado/Condición, solo como techo de referencia), con y
-  sin pesos de clase.
-- **E9–E12:** exploraciones de hiperparámetros sobre LR y DT con V2.
-- **E13–E14:** gradient boosting (`HistGradientBoostingClassifier`) con y sin pesos.
-- `neg_ratio` en cada experimento: negativos por positivo que se muestrean en train (solo en lo que se ajusta: cada fold de CV se valida completo, con la prevalencia real). HGB se explica con importancia por permutación (magnitud, no sentido).
+Los modelos son de **Spark MLlib**, con features V2 (sin fuga); cada familia va con y
+sin pesos de clase:
 
-El entrenamiento corre en SageMaker Training Jobs (workflow
+- **E1 / E2:** regresión logística (LR).
+- **E3 / E4:** árbol de decisión (DT).
+- **E5 / E6:** random forest (RF).
+- **E7 / E8:** gradient-boosted trees (GBT).
+- `neg_ratio` en cada experimento: negativos por positivo que se muestrean en train (solo en lo que se ajusta: cada fold de CV se valida completo, con la prevalencia real).
+- El campeón se elige por recall@1 % de la CV; en empate decide el PR-AUC de la CV y luego LR.
+
+El entrenamiento corre con Spark en modo local dentro de SageMaker Training Jobs (workflow
 `train-models-sagemaker.yml`; resultados con `collect-training-results.yml`).
 El código está en `src/models/` (entrenamiento, métricas con bootstrap, curvas,
 explicabilidad y consolidación de experimentos).
 
-Modelo base declarado hasta ahora: **E9** (LR V2 con pesos), a mejorar.
+El modelo oficial es el campeón de cada tanda según esa regla (ver `docs/model/informe_modelado_ssco.md`).
 
 ## Estructura del repositorio
 

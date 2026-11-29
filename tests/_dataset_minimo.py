@@ -63,6 +63,7 @@ def escribir_parquet_minimo(output_dir: str, n_rows: int = 500, seed: int = 42) 
             "informalidad_epen_departamento": np.random.uniform(
                 50.0, 85.0, size=n_rows
             ),
+            "ruc_correlativo": np.random.randint(0, 3_000_000, size=n_rows),
             "ciiu_principal": ciius,
             "actividad_economica_principal": ciius,
             "departamento": depts,

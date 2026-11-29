@@ -16,7 +16,11 @@ from src.models.evaluation.baselines import (
     baseline_trivial,
     evaluate_and_export_baseline,
 )
-from src.models.evaluation.metrics import compute_metrics
+from src.models.evaluation.metrics import (
+    compute_metrics,
+    flatten_metrics,
+    positivos_esperados_top_k,
+)
 
 
 def test_perfect_scores():
@@ -162,8 +166,10 @@ def test_all_scores_equal():
     )
 
     metrics = compute_metrics(df, ks=[1], n_bootstrap=10)
-    # Por orden estable por RUC asc, '20000000001' queda primero en top 1 (label=1)
-    assert metrics["precision_at_k"]["1"] == 1.0
+    # Los 3 empatan: la plaza del top 1 se reparte, 1 positivo esperado entre 3.
+    assert metrics["precision_at_k"]["1"] == pytest.approx(1 / 3)
+    # La matriz de confusión sigue el orden por RUC asc: '20000000001' (label=1) primero.
+    assert metrics["matriz_confusion"]["top_1pct"]["TP"] == 1
 
 
 def test_rejects_train_data():
@@ -329,3 +335,46 @@ def test_cortes_por_contratacion_estatal():
 def test_sin_columna_contratacion_no_hay_corte():
     df = _make_df_for_flatten()
     assert "CONTRATISTAS" not in compute_metrics(df, n_bootstrap=0)["por_segmento"]
+
+
+def test_positivos_esperados_reparte_los_empates_del_corte():
+    """A mano: 2 filas sobre el corte (1 positivo) y 4 empatadas (2 positivos), k=4."""
+    y = np.array([1, 0, 1, 1, 0, 0, 0])
+    s = np.array([0.9, 0.8, 0.5, 0.5, 0.5, 0.5, 0.1])
+    # 1 + 2 positivos empatados * (4 - 2) plazas / 4 empatados = 2.0
+    assert positivos_esperados_top_k(y, s, 4) == pytest.approx(2.0)
+    # El orden de las filas no cambia el resultado.
+    orden = np.array([6, 5, 4, 3, 2, 1, 0])
+    assert positivos_esperados_top_k(y[orden], s[orden], 4) == pytest.approx(2.0)
+    assert positivos_esperados_top_k(y, s, 0) == 0.0
+
+
+def test_recall_de_un_arbol_no_depende_del_orden_de_las_filas():
+    """Scores de hojas (muchos empates): recall@1% esperado, igual al barajar las filas."""
+    rng = np.random.RandomState(0)
+    n = 2000
+    hoja = rng.randint(0, 5, size=n)
+    label = (rng.rand(n) < 0.02 + 0.06 * (hoja == 4)).astype(int)
+    df = pd.DataFrame({"label": label, "score": hoja / 4.0, "split": ["test"] * n})
+    m1 = compute_metrics(df, ks=[10], n_bootstrap=0)
+    m2 = compute_metrics(df.sample(frac=1, random_state=1), ks=[10], n_bootstrap=0)
+    k = int(np.ceil(0.01 * n))
+    esperado = positivos_esperados_top_k(label, hoja / 4.0, k) / label.sum()
+    assert m1["recall_at_k"]["1pct"] == pytest.approx(esperado)
+    assert m2["recall_at_k"]["1pct"] == pytest.approx(esperado)
+
+
+def test_intervalo_de_recall_al_1pct():
+    """El IC de recall@1% contiene el valor puntual y llega al esquema plano (C4)."""
+    rng = np.random.RandomState(3)
+    n = 3000
+    label = (rng.rand(n) < 0.03).astype(int)
+    score = (rng.rand(n) + 0.8 * label) / 1.8
+    df = pd.DataFrame({"label": label, "score": score, "split": ["test"] * n})
+    m = compute_metrics(df, ks=[10], n_bootstrap=200, seed=7)
+    ic = m["recall_at_1pct_ic"]
+    assert 0.0 <= ic["ic_bajo"] <= m["recall_at_k"]["1pct"] <= ic["ic_alto"] <= 1.0
+    assert ic["ic_bajo"] < ic["ic_alto"]
+    plano = flatten_metrics(m)
+    assert plano["recall_at_1pct_ic_bajo"] == ic["ic_bajo"]
+    assert plano["recall_at_1pct_ic_alto"] == ic["ic_alto"]

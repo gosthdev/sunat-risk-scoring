@@ -3,8 +3,10 @@ Librería de métricas de evaluación para el modelo de scoring SSCO.
 
 Métricas calculadas:
 - PR-AUC (scikit-learn average_precision_score) con IC 95% vía Bootstrap.
+- Recall@1% con IC 95% (mismos remuestreos del bootstrap).
 - ROC-AUC (scikit-learn roc_auc_score).
-- Precision@K, Recall@K, Lift@K en cortes absolutos (ej. 100, 500) y relativos (1%, 5%).
+- Precision@K, Recall@K, Lift@K en cortes absolutos (ej. 100, 500) y relativos (1%, 5%);
+  con empates en el corte cuentan los positivos esperados (positivos_esperados_top_k).
 - Brier Score (calibración).
 - Matrices de confusión (TP, FP, FN, TN) en cortes operativos (1%, 5%).
 - Desglose por segmento geográfico (Lima vs. Resto y departamentos principales).
@@ -45,6 +47,76 @@ def _calculate_confusion_matrix(
     return {"TP": tp, "FP": fp, "FN": fn, "TN": tn}
 
 
+def positivos_esperados_top_k(y: Any, score: Any, k: int) -> float:
+    """Positivos esperados entre las k filas de mayor score.
+
+    Los empatados en el corte (p. ej. hojas de un árbol) se reparten las plazas que
+    quedan en proporción: el resultado no depende del orden de las filas.
+    """
+    y = np.asarray(y)
+    score = np.asarray(score, dtype=float)
+    k = min(int(k), len(score))
+    if k <= 0:
+        return 0.0
+    pos = y == 1
+    corte = np.partition(score, -k)[-k]
+    arriba = score > corte
+    empate = score == corte
+    restantes = k - int(arriba.sum())
+    return float(pos[arriba].sum() + pos[empate].sum() * restantes / empate.sum())
+
+
+def _bootstrap_ic(
+    y_true: np.ndarray,
+    y_score: np.ndarray,
+    n_bootstrap: int = 1000,
+    seed: int = 42,
+    alpha: float = 0.05,
+) -> dict[str, tuple[float, float]]:
+    """IC por bootstrap no paramétrico de PR-AUC y de recall@1% (mismos remuestreos).
+
+    Garantiza reproducibilidad estricta mediante semilla fija.
+    """
+    n = len(y_true)
+    if n == 0 or np.sum(y_true) == 0:
+        return {"pr_auc": (0.0, 0.0), "recall_at_1pct": (0.0, 0.0)}
+
+    # Si todos los labels son positivos o no hay variación de positivos
+    if np.sum(y_true) == n:
+        return {"pr_auc": (1.0, 1.0), "recall_at_1pct": (1.0, 1.0)}
+
+    rng = np.random.RandomState(seed)
+    k = max(1, int(np.ceil(0.01 * n)))
+    boot_pr: list[float] = []
+    boot_rec: list[float] = []
+
+    for _ in range(n_bootstrap):
+        indices = rng.randint(0, n, size=n)
+        sample_y = y_true[indices]
+        sample_score = y_score[indices]
+        n_pos = int(np.sum(sample_y))
+
+        # Sin positivos las métricas no están definidas: se descarta el remuestreo en
+        # lugar de contarlo como 0.0 (que sesgaría el IC hacia abajo).
+        if n_pos == 0:
+            continue
+        if n_pos == n:
+            boot_pr.append(1.0)
+        else:
+            boot_pr.append(float(average_precision_score(sample_y, sample_score)))
+        boot_rec.append(positivos_esperados_top_k(sample_y, sample_score, k) / n_pos)
+
+    if not boot_pr:
+        return {"pr_auc": (0.0, 0.0), "recall_at_1pct": (0.0, 0.0)}
+
+    low_p = (alpha / 2.0) * 100
+    high_p = (1.0 - alpha / 2.0) * 100
+    return {
+        nombre: (float(np.percentile(v, low_p)), float(np.percentile(v, high_p)))
+        for nombre, v in (("pr_auc", boot_pr), ("recall_at_1pct", boot_rec))
+    }
+
+
 def _bootstrap_pr_auc_ci(
     y_true: np.ndarray,
     y_score: np.ndarray,
@@ -52,46 +124,8 @@ def _bootstrap_pr_auc_ci(
     seed: int = 42,
     alpha: float = 0.05,
 ) -> tuple[float, float]:
-    """
-    Calcula el intervalo de confianza de PR-AUC usando Bootstrap no paramétrico.
-    Garantiza reproducibilidad estricta mediante semilla fija.
-    """
-    n = len(y_true)
-    if n == 0 or np.sum(y_true) == 0:
-        return (0.0, 0.0)
-
-    # Si todos los labels son positivos o no hay variación de positivos
-    if np.sum(y_true) == n:
-        return (1.0, 1.0)
-
-    rng = np.random.RandomState(seed)
-    boot_scores: list[float] = []
-
-    for _ in range(n_bootstrap):
-        indices = rng.randint(0, n, size=n)
-        sample_y = y_true[indices]
-        sample_score = y_score[indices]
-
-        # PR-AUC no está definida sin positivos: se descarta el remuestreo en lugar
-        # de contarlo como 0.0 (que sesgaría el IC hacia abajo).
-        if np.sum(sample_y) == 0:
-            continue
-        if np.sum(sample_y) == n:
-            boot_scores.append(1.0)
-        else:
-            score_val = average_precision_score(sample_y, sample_score)
-            boot_scores.append(float(score_val))
-
-    if not boot_scores:
-        return (0.0, 0.0)
-
-    low_p = (alpha / 2.0) * 100
-    high_p = (1.0 - alpha / 2.0) * 100
-
-    ic_low = float(np.percentile(boot_scores, low_p))
-    ic_high = float(np.percentile(boot_scores, high_p))
-
-    return (ic_low, ic_high)
+    """IC de PR-AUC por bootstrap (ver _bootstrap_ic)."""
+    return _bootstrap_ic(y_true, y_score, n_bootstrap, seed, alpha)["pr_auc"]
 
 
 MIN_POSITIVOS_SEGMENTO = 30
@@ -105,20 +139,17 @@ def _evaluar_segmento_contratacion(seg_df: pd.DataFrame) -> dict[str, Any] | Non
     if seg_n == 0 or n_pos == 0:
         return None
     prev = n_pos / seg_n
+    s = seg_df["score"].to_numpy().astype(float)
     k1 = max(1, int(np.ceil(0.01 * seg_n)))
     k5 = max(1, int(np.ceil(0.05 * seg_n)))
-    top1 = int(np.sum(y[:k1]))
+    top1 = positivos_esperados_top_k(y, s, k1)
     return {
         "n": seg_n,
         "n_positivos": n_pos,
         "prevalencia": float(prev),
-        "pr_auc": float(
-            average_precision_score(y, seg_df["score"].to_numpy().astype(float))
-        )
-        if n_pos < seg_n
-        else 1.0,
+        "pr_auc": float(average_precision_score(y, s)) if n_pos < seg_n else 1.0,
         "recall_at_1pct": float(top1 / n_pos),
-        "recall_at_5pct": float(np.sum(y[:k5]) / n_pos),
+        "recall_at_5pct": float(positivos_esperados_top_k(y, s, k5) / n_pos),
         "lift_at_1pct": float((top1 / k1) / prev),
         # Con pocos positivos las métricas del corte son frágiles: leer con cautela.
         "advertencia_pocos_positivos": n_pos < MIN_POSITIVOS_SEGMENTO,
@@ -223,7 +254,8 @@ def compute_metrics(
 
     for label_k, k_val in cutoffs.items():
         k_val = min(k_val, n_total)
-        top_positives = int(np.sum(y_true[:k_val]))
+        # Esperado con empates; las matrices de confusión (abajo) sí usan el orden.
+        top_positives = positivos_esperados_top_k(y_true, y_score, k_val)
 
         prec = float(top_positives / k_val) if k_val > 0 else 0.0
         rec = float(top_positives / n_positives) if n_positives > 0 else 0.0
@@ -246,24 +278,30 @@ def compute_metrics(
     mask_5pct[:k_percent_5] = 1
     cm_5pct = _calculate_confusion_matrix(y_true, mask_5pct)
 
-    # PR-AUC
+    # PR-AUC y su IC; en el mismo bootstrap, el IC de recall@1%
+    rec_1pct = recall_at_k["1pct"]
     if n_positives == 0:
         pr_auc_val = 0.0
         ic_bajo, ic_alto = 0.0, 0.0
+        rec_ic_bajo, rec_ic_alto = 0.0, 0.0
     elif n_positives == n_total:
         pr_auc_val = 1.0
         ic_bajo, ic_alto = 1.0, 1.0
+        rec_ic_bajo, rec_ic_alto = 1.0, 1.0
     else:
         pr_auc_val = float(average_precision_score(y_true, y_score))
         if n_bootstrap > 0:
-            ic_bajo, ic_alto = _bootstrap_pr_auc_ci(
+            ics = _bootstrap_ic(
                 y_true=y_true,
                 y_score=y_score,
                 n_bootstrap=n_bootstrap,
                 seed=seed,
             )
+            ic_bajo, ic_alto = ics["pr_auc"]
+            rec_ic_bajo, rec_ic_alto = ics["recall_at_1pct"]
         else:
             ic_bajo, ic_alto = pr_auc_val, pr_auc_val
+            rec_ic_bajo, rec_ic_alto = rec_1pct, rec_1pct
 
     # ROC-AUC
     if n_positives in (0, n_total):
@@ -327,7 +365,9 @@ def compute_metrics(
 
                 # Recall@5% en segmento
                 k_seg_5 = max(1, int(np.ceil(0.05 * seg_n)))
-                seg_top_pos = int(np.sum(seg_y_true[:k_seg_5]))
+                seg_top_pos = positivos_esperados_top_k(
+                    seg_y_true, seg_y_score, k_seg_5
+                )
                 seg_rec_5 = float(seg_top_pos / seg_positives)
 
                 por_segmento[seg_name] = {
@@ -365,6 +405,7 @@ def compute_metrics(
         },
         "roc_auc": roc_auc_val,
         "recall_at_k": recall_at_k,
+        "recall_at_1pct_ic": {"ic_bajo": rec_ic_bajo, "ic_alto": rec_ic_alto},
         "precision_at_k": precision_at_k,
         "lift_at_k": lift_at_k,
         "brier": brier_val,
@@ -408,6 +449,7 @@ def flatten_metrics(
     recall_k = nested.get("recall_at_k", {})
     precision_k = nested.get("precision_at_k", {})
     lift_k = nested.get("lift_at_k", {})
+    rec_ic = nested.get("recall_at_1pct_ic", {}) or {}
 
     lima = por_seg.get("LIMA") or {}
     resto = por_seg.get("RESTO") or {}
@@ -437,6 +479,8 @@ def flatten_metrics(
         "recall_at_500": recall_k.get("500"),
         "recall_at_0_1pct": recall_k.get("0_1pct"),
         "recall_at_1pct": recall_k.get("1pct"),
+        "recall_at_1pct_ic_bajo": rec_ic.get("ic_bajo"),
+        "recall_at_1pct_ic_alto": rec_ic.get("ic_alto"),
         "recall_at_5pct": recall_k.get("5pct"),
         "precision_at_100": precision_k.get("100"),
         "precision_at_500": precision_k.get("500"),

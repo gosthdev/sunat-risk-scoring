@@ -134,21 +134,23 @@ excluyen a propósito (por ejemplo `ruc_correlativo`).
 
 | Dataset | Vista | Columnas (lista exacta de la vista) |
 |---|---|---|
-| `ds_regional` | `dash_regional` | departamento, ruc_activos, pct_informalidad, recaudacion_soles, concentracion_pricos, pct_pricos_sobre_activos, run_id, model_name, variant, dataset_version, experimento, es_ultima_corrida, split, n_ruc_scoreados, n_ssco_reales, score_promedio, n_en_top_1pct, pct_top_1pct_del_depto |
-| `ds_ranking` | `dash_ranking` | run_id, model_name, variant, dataset_version, experimento, es_ultima_corrida, split, ruc, score, label, rank_en_split, percentil_rank, departamento, contrata_con_estado, tipo_contribuyente, ciiu_principal, nro_trabajadores, n_ordenes, monto_total_soles, n_entidades_distintas, es_prico, see_afiliado, antiguedad_contratacion_estado_dias, see_antiguedad_dias, see_n_tipos, cambio_estado, cambio_tipo_facturacion, meses_hueco, nuevo_en_periodo, meses_en_padron |
-| `ds_score_distribucion` | `dash_score_distribucion` | run_id, model_name, variant, dataset_version, experimento, es_ultima_corrida, split, label, bin_idx, bin_inicio, bin_fin, n_ruc, score_promedio, pct_en_bin, pr_auc, roc_auc |
+| `ds_regional` | `dash_regional` | departamento, ruc_activos, pct_informalidad, recaudacion_soles, concentracion_pricos, pct_pricos_sobre_activos, run_id, model_name, variant, dataset_version, experimento, run_tag, es_ultima_corrida, es_campeon, cv_recall_1pct_mean, cv_pr_auc_mean, split, n_ruc_scoreados, n_ssco_reales, score_promedio, n_en_top_1pct, pct_top_1pct_del_depto |
+| `ds_ranking` | `dash_ranking` | run_id, model_name, variant, dataset_version, experimento, run_tag, es_ultima_corrida, es_campeon, cv_recall_1pct_mean, cv_pr_auc_mean, split, ruc, score, label, rank_en_split, percentil_rank, departamento, contrata_con_estado, tipo_contribuyente, ciiu_principal, nro_trabajadores, n_ordenes, monto_total_soles, n_entidades_distintas, es_prico, see_afiliado, antiguedad_contratacion_estado_dias, see_antiguedad_dias, see_n_tipos, cambio_estado, cambio_tipo_facturacion, meses_hueco, nuevo_en_periodo, meses_en_padron |
+| `ds_score_distribucion` | `dash_score_distribucion` | run_id, model_name, variant, dataset_version, experimento, run_tag, es_ultima_corrida, es_campeon, cv_recall_1pct_mean, cv_pr_auc_mean, split, label, bin_idx, bin_inicio, bin_fin, n_ruc, score_promedio, pct_en_bin, pr_auc, roc_auc |
 | `ds_inferencia` | `dash_inferencia` | mes_referencia, run_id, model_name, variant, dataset_version, ruc, score, rank, percentil_rank, ya_ssco, departamento, es_ultimo_mes, tipo_contribuyente, ciiu_principal, nro_trabajadores, n_ordenes, monto_total_soles, n_entidades_distintas, es_prico, see_afiliado, antiguedad_contratacion_estado_dias, see_antiguedad_dias, see_n_tipos, cambio_estado, cambio_tipo_facturacion, meses_hueco, nuevo_en_periodo, meses_en_padron |
 
 Reglas de agregación y nulos:
 
 - `dash_regional` es un snapshot que se repite por `run_id` y `split`. Agregar
   con `MAX` o `AVG`, nunca con `SUM`, o las cifras se multiplican.
-- En `dash_regional`, `experimento` y `es_ultima_corrida` son `NULL` para los
-  departamentos sin predicciones.
+- En `dash_regional`, `experimento`, `es_ultima_corrida` y `es_campeon` son `NULL`
+  para los departamentos sin predicciones.
 - `pr_auc` y `roc_auc` solo vienen informadas en `split = 'test'`.
 - `ds_inferencia` no tiene `split` ni `label`: son scores de meses sin etiqueta
   conocida, no se evalúan. `rank` y `percentil_rank` son por `mes_referencia` y
   `run_id`.
+- `cv_recall_1pct_mean` y `cv_pr_auc_mean` son las métricas de la validación cruzada
+  (desde `model_runs`): con ellas se elige y se compara el modelo.
 
 Refresco: programar el refresco diario de los cuatro datasets en SPICE. Un mes
 nuevo en `gold/inferencias/` aparece después del siguiente refresco diario, o
@@ -175,7 +177,8 @@ Fuentes: `ds_ranking` y `ds_score_distribucion`.
 - Tabla de los top 1000 RUC por `rank_en_split`, con `ruc` completo y las
   columnas de contexto.
 - Histograma de `pct_en_bin` por `label` a partir de `ds_score_distribucion`.
-- Métricas `pr_auc` y `roc_auc` del run seleccionado.
+- Métricas de CV del campeón (`cv_recall_1pct_mean`, `cv_pr_auc_mean`). Las de
+  test (`pr_auc`, `roc_auc`) solo se muestran como reporte, rotuladas como test.
 - Filtros y orden por señales de actividad (ver 7.4). Cambian la vista de la
   tabla, no el score del modelo.
 
@@ -211,30 +214,25 @@ existe): se sube a mano. Formato:
 
 ## 7. Controles
 
-### 7.1 Modelo por defecto: E5 (`experimento` y `es_ultima_corrida`)
+### 7.1 Modelo por defecto: el campeón de la última tanda (`es_campeon` y `es_ultima_corrida`)
 
-- El modelo por defecto es **E5** (LR V2 sin reponderación), el modelo base de
-  trabajo actual.
+- El dashboard muestra el **campeón** de la última tanda de entrenamiento, elegido
+  con la misma regla que el orquestador: mayor recall@1 % de la CV, luego mayor
+  PR-AUC de la CV y, en empate, LR.
 - Filtros sobre `ds_regional`, `ds_ranking` y `ds_score_distribucion`:
-  - `experimento = 'E5'`: **fijo** en el análisis compartido. Los lectores no
-    pueden quitarlo ni cambiarlo: en QuickSight es un filtro con valor fijo y sin
-    control visible. Motivo: quitarlo permitiría ver otros modelos, en particular
-    las corridas V1 (que incluyen `Estado`/`Condicion` y son solo un techo de
-    referencia, ver 7.6), que no son resultados válidos. Comparar otros
-    experimentos o variantes se hace solo en un análisis aparte de su autor, sin
-    compartir.
-  - `variant = 'V2'`: **fijo** igual que `experimento`, sin control visible. Las
-    vistas exponen `variant` y fijarlo garantiza que los lectores nunca vean
-    corridas V1, que incluyen `Estado`/`Condicion` y son solo un techo de
-    referencia (ver 7.6).
-  - `es_ultima_corrida = 1`: control con valor por defecto 1.
-- Con esto el dashboard sigue automáticamente la última corrida de E5 del
-  `dataset_version` elegido, sin depender de un `run_id` ni de un tag.
-- Filtrar por la columna `experimento`, no por texto del `run_id`.
-- `es_ultima_corrida` se define en la vista: vale 1 para la corrida con la
-  `fecha` más reciente dentro de cada par (`experimento`, `dataset_version`).
-- Para comparar corridas concretas se quita el filtro `es_ultima_corrida` (o se
-  deja en todas las corridas) y se usa el selector `run_id` (ver 7.3).
+  - `es_campeon = 1` y `es_ultima_corrida = 1`: **fijos** en el análisis
+    compartido, sin control visible. Así nunca se mezclan corridas de tandas
+    distintas ni modelos que no ganaron.
+  - `variant = 'V2'`: **fijo**, sin control visible. Las corridas V1 incluyen
+    `Estado`/`Condicion` y son solo un techo de referencia (ver 7.6). `es_campeon`
+    ya solo marca corridas V2.
+- `run_tag` es el sufijo numérico del `run_id` (la tanda). `es_ultima_corrida`
+  vale 1 para todas las corridas del `run_tag` más reciente de cada
+  `dataset_version`.
+- La comparación entre modelos usa solo métricas de CV (`cv_recall_1pct_mean`,
+  `cv_pr_auc_mean`) de la última tanda, sin métricas de test.
+- Para revisar una corrida concreta se quitan esos filtros en un análisis aparte
+  y se usa el selector `run_id` (ver 7.3).
 
 Por qué existe `es_ultima_corrida`: el `run_id` tiene el formato
 `ssco-run-<ID>-<modelo>-<variante>-w1|w0[-<tag>]`, donde `<ID>` es el id del
@@ -249,7 +247,7 @@ eso no conviene fijar un `run_id` en el dashboard.
 - `dataset_version` es el corte temporal. E5 tiene corridas en `v2` y en `v3`,
   que son corridas distintas.
 - Es un filtro obligatorio de **un solo valor** (sin opción "todos"), porque
-  `es_ultima_corrida` se calcula por (`experimento`, `dataset_version`) y mezclar
+  `es_ultima_corrida` y `es_campeon` se calculan por `dataset_version` y mezclar
   cortes confundiría el ranking.
 - Valores: `v1` = snapshot 202506, `v2` = 202512, `v3` = 202603.
 - No hay un valor por defecto fijado en esta guía: el corte se elige según la
@@ -260,9 +258,9 @@ eso no conviene fijar un `run_id` en el dashboard.
 
 - Control de lista desplegable sobre los `run_id` de `model_runs` filtrados por
   `experimento` y `dataset_version`.
-- Sirve para comparar corridas concretas de E5: quitar el filtro
-  `es_ultima_corrida` (o dejarlo en todas las corridas) y elegir el `run_id`. El
-  filtros `experimento = 'E5'` y `variant = 'V2'` se mantienen fijos (ver 7.1).
+- Sirve para revisar corridas concretas en un análisis aparte: quitar los filtros
+  `es_campeon` y `es_ultima_corrida` y elegir el `run_id`. El filtro
+  `variant = 'V2'` se mantiene fijo (ver 7.1).
 
 ### 7.4 Filtros de actividad (hoja de ranking)
 
@@ -334,7 +332,8 @@ El dashboard no ve corridas nuevas hasta completar estos pasos:
 3. Refrescar los datasets SPICE en QuickSight.
 
 Si una hoja aparece vacía, revisar primero que los crawlers hayan terminado y
-que exista una corrida de E5 para el `dataset_version` elegido en `model_runs`.
+que exista una tanda con campeón V2 para el `dataset_version` elegido en
+`model_runs`.
 
 ## 11. Trabajo futuro
 
@@ -349,6 +348,7 @@ que exista una corrida de E5 para el `dataset_version` elegido en `model_runs`.
 - [ ] Vistas creadas (`SHOW VIEWS`) y `DESCRIBE` validado.
 - [ ] Data source Athena con workgroup `sunat-ssco` y rol `sunat-ssco-quicksight-role`.
 - [ ] Cuatro datasets SPICE con refresco diario y solo sobre las vistas `dash_*`.
-- [ ] Filtros `experimento = 'E5'` y `variant = 'V2'` fijos (sin control para lectores), control `es_ultima_corrida = 1`, filtro `dataset_version` fijado en un único valor y filtro `split = 'test'`.
+- [ ] Filtros `es_campeon = 1`, `es_ultima_corrida = 1` y `variant = 'V2'` fijos (sin control para lectores), filtro `dataset_version` fijado en un único valor y filtro `split = 'test'`.
+- [ ] Comparación de modelos solo con métricas de CV (`cv_recall_1pct_mean`, `cv_pr_auc_mean`).
 - [ ] `terraform apply` aplicado para que el rol de QuickSight lea `gold/inferencias/`, y vista `dash_inferencia` creada a mano.
 - [ ] Compartición en modo Reader y exportación deshabilitada.

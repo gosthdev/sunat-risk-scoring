@@ -1,8 +1,8 @@
-"""Script principal de entrenamiento para el Modelo Base SSCO en scikit-learn (Tarea A4).
+"""Script principal de entrenamiento del modelo SSCO con Spark MLlib (Tarea A4).
 
 Compatible con:
-- Ejecución local y pruebas unitarias.
-- SageMaker Training Job en modo script.
+- Ejecución local y pruebas unitarias (Spark en modo local).
+- SageMaker Training Job en modo script (una instancia, Spark local).
 - Publicación de métricas CloudWatch (Contrato C5).
 - Exportación de predicciones (Contrato C2) y run_record NDJSON (Contrato C3).
 """
@@ -10,53 +10,58 @@ Compatible con:
 from __future__ import annotations
 
 import argparse
-import glob
+import itertools
 import json
 import os
+import shutil
 import sys
 import tarfile
+import tempfile
 import time
 from typing import Any
 
-import joblib
 import numpy as np
-import pandas as pd
-from sklearn.base import BaseEstimator, TransformerMixin, clone
-from sklearn.compose import ColumnTransformer
-from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
-from sklearn.impute import SimpleImputer
-from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score
-from sklearn.model_selection import GridSearchCV, PredefinedSplit, StratifiedKFold
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.tree import DecisionTreeClassifier
 
 # Imports de módulos internos de models
 try:
+    from src.models.evaluation.metrics import positivos_esperados_top_k
     from src.models.explainability import (
-        extraer_explicabilidad_lr,
-        extraer_importancias_dt,
-        extraer_importancias_permutacion,
+        extraer_coeficientes_lr,
+        extraer_importancias,
         extraer_reglas_dt,
-        obtener_nombres_features,
+        nombres_features,
     )
     from src.models.export_outputs import exportar_predicciones_y_run_record
 except ImportError:
+    from evaluation.metrics import (  # type: ignore[no-redef]
+        positivos_esperados_top_k,
+    )
     from explainability import (  # type: ignore[no-redef]
-        extraer_explicabilidad_lr,
-        extraer_importancias_dt,
-        extraer_importancias_permutacion,
+        extraer_coeficientes_lr,
+        extraer_importancias,
         extraer_reglas_dt,
-        obtener_nombres_features,
+        nombres_features,
     )
     from export_outputs import (  # type: ignore[no-redef]
         exportar_predicciones_y_run_record,
     )
 
 
+def _target_encoding() -> Any:
+    """Módulo del target encoding; se importa al usarlo porque necesita pyspark.
+
+    El orquestador importa este archivo para lanzar SageMaker desde un entorno sin Spark.
+    """
+    try:
+        from src.models import target_encoding
+    except ImportError:
+        import target_encoding  # type: ignore[import-not-found,no-redef]
+    return target_encoding
+
+
 # Variables monetarias y de conteo asimétricas (log1p). El resto de numéricas
-# (porcentajes, binarias, índices) solo se imputa y estandariza.
+# (porcentajes, binarias, índices) solo se imputa (y se estandariza en LR).
 COLS_LOG1P = {
     "monto_total_soles",
     "monto_mediano_soles",
@@ -70,231 +75,74 @@ COLS_LOG1P = {
 }
 
 # Tope de categorías por variable (D-A4): ~25 departamentos, ~30 el resto (CIIU, etc.).
+# La última categoría junta las infrecuentes y las no vistas en el ajuste.
 MAX_CATEGORIAS = {"departamento": 25}
 MAX_CATEGORIAS_DEFAULT = 30
+CUANTIL_WINSOR = 0.995
 
-
-class Log1pTransformer(BaseEstimator, TransformerMixin):
-    """Transformador para compresión de sesgo en variables monetarias y conteos (np.log1p)."""
-
-    def fit(self, X: Any, y: Any = None) -> Log1pTransformer:
-        return self
-
-    def transform(self, X: Any) -> np.ndarray:
-        # Preserva NaN: la imputación con mediana (y su bandera de nulo) ocurre después.
-        arr = np.asarray(X, dtype=np.float64)
-        return np.log1p(np.maximum(0.0, arr))
-
-    def get_feature_names_out(self, input_features: Any = None) -> np.ndarray:
-        return np.asarray(input_features, dtype=object)
-
-
-class WinsorizerSuperior(BaseEstimator, TransformerMixin):
-    """Recorta la cola extrema por arriba con un percentil ajustado solo en train.
-
-    Con montos casi siempre en cero y máximos de cientos de millones, unos pocos
-    registros dominan la escala de la regresión logística. Si el percentil es 0
-    (columna casi toda en cero) no se recorta, para no aplastar la señal.
-    """
-
-    def __init__(self, cuantil: float = 0.995) -> None:
-        self.cuantil = cuantil
-
-    def fit(self, X: Any, y: Any = None) -> WinsorizerSuperior:
-        arr = np.asarray(X, dtype=np.float64)
-        with np.errstate(all="ignore"):
-            topes = np.nanquantile(arr, self.cuantil, axis=0)
-        topes = np.atleast_1d(topes).astype(np.float64)
-        topes[~(topes > 0)] = np.inf
-        self.topes_ = topes
-        return self
-
-    def transform(self, X: Any) -> np.ndarray:
-        arr = np.asarray(X, dtype=np.float64)
-        return np.minimum(arr, self.topes_)
-
-    def get_feature_names_out(self, input_features: Any = None) -> np.ndarray:
-        return np.asarray(input_features, dtype=object)
-
-
-# Entradas del target encoding: columnas crudas y fold. Las tasas se calculan dentro del
-# Pipeline para que cada ronda de la CV use solo su parte de entrenamiento.
+# Target encoding: tasa suavizada (m-estimate) de SSCO por categoría.
 TE_M = 100
-TE_ENTRADAS = ["ciiu_principal", "departamento", "ruc_prefijo", "ruc_correlativo"]
-TE_CLAVES = {
-    "te_ciiu": ("ciiu_principal",),
-    "te_ciiu_depto": ("ciiu_principal", "departamento"),
-    "te_cohorte_ruc": ("ruc_prefijo", "cohorte"),
+TE_ENTRADAS = ["ciiu_principal", "departamento", "ruc", "ruc_correlativo"]
+TE_NOMBRES = ["te_ciiu", "te_ciiu_depto", "te_cohorte_ruc"]
+
+MODELOS = ["LR", "DT", "RF", "GBT"]
+
+# Árboles de RF y GBT: tramos por variable continua (MLlib usa 32 por defecto).
+MAX_BINS_ENSAMBLES = 128
+GRILLAS_POR_DEFECTO: dict[str, dict[str, list[Any]]] = {
+    "LR": {"regParam": [2.4e-4, 7.2e-5, 2.4e-5, 7.2e-6]},
+    "DT": {"maxDepth": [5, 6, 8], "minInstancesPerNode": [50, 200]},
+    "RF": {
+        "numTrees": [300],
+        "maxDepth": [20],
+        "minInstancesPerNode": [20, 50, 100],
+        "featureSubsetStrategy": ["onethird", "0.5"],
+    },
+    "GBT": {
+        "maxIter": [200],
+        "stepSize": [0.05, 0.1],
+        "maxDepth": [4, 5],
+        "minInstancesPerNode": [100],
+    },
 }
 
 
-def _codigos(serie: pd.Series, universo: pd.Index) -> np.ndarray:
-    """Posición de cada valor en `universo`; -1 si es nulo o no existe."""
-    if isinstance(serie.dtype, pd.CategoricalDtype):
-        cod = serie.cat.codes.to_numpy()
-        remap = universo.get_indexer(serie.cat.categories)
-        return np.where(cod >= 0, remap[np.maximum(cod, 0)], -1)
-    return universo.get_indexer(pd.Index(serie))
+def crear_sesion_spark() -> Any:
+    """Sesión local con ~75 % de la RAM para el driver (SageMaker: una sola instancia)."""
+    if not os.environ.get("JAVA_HOME") and shutil.which("java") is None:
+        import jdk4py  # Java 17 por pip: el contenedor sklearn de SageMaker no trae Java
 
+        os.environ["JAVA_HOME"] = str(jdk4py.JAVA_HOME)
+    from pyspark.sql import SparkSession
 
-class TargetEncoderFueraDeFold(BaseEstimator, TransformerMixin):
-    """Tasa suavizada de SSCO por categoría (te_ciiu, te_ciiu_depto, te_cohorte_ruc).
-
-    Una fila cuyo fold se vio en `fit` usa los demás folds (fuera de fold, también en
-    `transform`: así las predicciones sobre train no ven su propia etiqueta); una fila
-    de un fold no visto (validación de la CV, test con fold -1) usa todo lo ajustado.
-    Así, en una ronda de CV el fold de validación no entra en las tasas de train. Mismo cálculo que
-    `codificar_fuera_de_fold` del job 06. Categoría nula o nueva: prevalencia.
-    Si X trae `peso_te`, cada fila cuenta con ese peso: con negativos submuestreados
-    (neg_ratio) devuelve las tasas de la población y no las de la muestra.
-    """
-
-    def __init__(self, m: float = TE_M) -> None:
-        self.m = m
-
-    def _codigos_clave(self, X: pd.DataFrame) -> dict[str, np.ndarray]:
-        comp = {c: X[c] for c in ("ciiu_principal", "departamento", "ruc_prefijo")}
-        comp["cohorte"] = np.floor(pd.to_numeric(X["ruc_correlativo"]) / 1e5)
-        if not hasattr(self, "universos_"):
-            self.universos_ = {
-                c: pd.Index(np.asarray(pd.unique(s.dropna()))) for c, s in comp.items()
-            }
-        out = {}
-        for nombre, partes in TE_CLAVES.items():
-            cod = np.zeros(len(X), dtype=np.int64)
-            valido = np.ones(len(X), dtype=bool)
-            for c in partes:
-                u = self.universos_[c]
-                ci = _codigos(comp[c], u)
-                valido &= ci >= 0
-                cod = cod * len(u) + np.maximum(ci, 0)
-            out[nombre] = np.where(valido, cod, -1)
-        return out
-
-    def _ajustar(self, X: pd.DataFrame, y: Any) -> None:
-        if hasattr(self, "universos_"):
-            del self.universos_
-        y = np.asarray(y, dtype=np.float64)
-        w = self._pesos(X)
-        self.prev_ = float(np.average(y, weights=w))
-        self.folds_ = np.unique(X["fold"].to_numpy())
-        nf = len(self.folds_)
-        f = np.searchsorted(self.folds_, X["fold"].to_numpy())
-        self.totales_: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        self.por_fold_: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        for nombre, cod in self._codigos_clave(X).items():
-            ok = cod >= 0
-            tam = int(np.prod([len(self.universos_[c]) for c in TE_CLAVES[nombre]]))
-            self.totales_[nombre] = (
-                np.bincount(cod[ok], weights=w[ok], minlength=tam),
-                np.bincount(cod[ok], weights=(y * w)[ok], minlength=tam),
-            )
-            k = cod[ok] * nf + f[ok]
-            self.por_fold_[nombre] = (
-                np.bincount(k, weights=w[ok], minlength=tam * nf),
-                np.bincount(k, weights=(y * w)[ok], minlength=tam * nf),
-            )
-
-    @staticmethod
-    def _pesos(X: pd.DataFrame) -> np.ndarray:
-        if "peso_te" in X.columns:
-            return X["peso_te"].to_numpy(dtype=np.float64)
-        return np.ones(len(X))
-
-    def fit(self, X: pd.DataFrame, y: Any = None) -> TargetEncoderFueraDeFold:
-        self._ajustar(X, y)
-        return self
-
-    def fit_transform(self, X: pd.DataFrame, y: Any = None, **kw: Any) -> np.ndarray:
-        self._ajustar(X, y)
-        return self.transform(X)
-
-    def transform(self, X: pd.DataFrame) -> np.ndarray:
-        """Filas de un fold visto en `fit` no cuentan su propio fold; el resto usa todo."""
-        fold = X["fold"].to_numpy()
-        nf = len(self.folds_)
-        f = np.minimum(np.searchsorted(self.folds_, fold), nf - 1)
-        visto = self.folds_[f] == fold
-        cols = []
-        for nombre, cod in self._codigos_clave(X).items():
-            n_tot, p_tot = self.totales_[nombre]
-            n_f, p_f = self.por_fold_[nombre]
-            ok = cod >= 0
-            idx = np.maximum(cod, 0)
-            n = np.where(ok, n_tot[idx], 0.0)
-            p = np.where(ok, p_tot[idx], 0.0)
-            propio = ok & visto
-            n = n - np.where(propio, n_f[idx * nf + f], 0.0)
-            p = p - np.where(propio, p_f[idx * nf + f], 0.0)
-            cols.append((p + self.m * self.prev_) / (n + self.m))
-        return np.column_stack(cols)
-
-    def get_feature_names_out(self, input_features: Any = None) -> np.ndarray:
-        return np.asarray(list(TE_CLAVES), dtype=object)
-
-
-def scorer_ap_recall_1pct(est: Any, X: Any, y: Any) -> dict[str, float]:
-    """AP y recall en el 1 % de filas con mayor score (un solo predict_proba)."""
-    # Mismo score que usaba scoring="average_precision": decision_function si existe.
-    p = (
-        est.decision_function(X)
-        if hasattr(est, "decision_function")
-        else est.predict_proba(X)[:, 1]
+    memoria = os.environ.get("SPARK_DRIVER_MEMORY")
+    if not memoria:
+        sysconf: Any = getattr(os, "sysconf", None)  # no existe en Windows
+        try:
+            total = sysconf("SC_PAGE_SIZE") * sysconf("SC_PHYS_PAGES")
+            memoria = f"{max(1, int(total * 0.75 / 2**30))}g"
+        except (TypeError, ValueError, OSError):
+            memoria = "4g"
+    nucleos = os.cpu_count() or 2
+    spark = (
+        SparkSession.builder.master("local[*]")
+        .appName("ssco-train")
+        .config("spark.driver.memory", memoria)
+        .config("spark.ui.enabled", "false")
+        .config("spark.sql.shuffle.partitions", str(max(8, 2 * nucleos)))
+        .config("spark.sql.execution.arrow.pyspark.enabled", "true")
+        .getOrCreate()
     )
-    y = np.asarray(y)
-    pos = y == 1
-    n_pos = int(pos.sum())
-    k = int(np.ceil(0.01 * len(y)))
-    corte = np.partition(p, -k)[-k]
-    arriba = p > corte
-    empate = p == corte
-    # Los empatados en el corte (hojas de un árbol) se reparten las plazas restantes:
-    # recall esperado, que no depende del orden de las filas.
-    tp = pos[arriba].sum() + pos[empate].sum() * (k - arriba.sum()) / empate.sum()
-    return {
-        "ap": float(average_precision_score(y, p)),
-        "recall_1pct": float(tp / n_pos) if n_pos else 0.0,
-    }
-
-
-def indice_mejor(cv_res: dict[str, Any]) -> int:
-    """Combinación con mayor recall al 1 % medio en CV; en empate, mayor PR-AUC medio."""
-    orden = np.lexsort(
-        (
-            -np.asarray(cv_res["mean_test_ap"]),
-            -np.asarray(cv_res["mean_test_recall_1pct"]),
-        )
-    )
-    return int(orden[0])
-
-
-class _SplitterTemporal:
-    """Valida el fold k entrenando solo con los folds anteriores (fold 0 solo entrena).
-
-    Los folds de positivos van ordenados por fecha de emisión, así que esto simula
-    predecir designaciones posteriores a las que se vieron.
-    """
-
-    def __init__(self, folds: np.ndarray) -> None:
-        self.folds = np.asarray(folds)
-
-    def split(self, X: Any = None, y: Any = None, groups: Any = None) -> Any:
-        for k in sorted(set(self.folds[self.folds >= 0].tolist()))[1:]:
-            yield (
-                np.flatnonzero((self.folds >= 0) & (self.folds < k)),
-                np.flatnonzero(self.folds == k),
-            )
-
-    def get_n_splits(self, X: Any = None, y: Any = None, groups: Any = None) -> int:
-        return len(set(self.folds[self.folds >= 0].tolist())) - 1
+    # Sin directorio de checkpoint, GBT con 200 iteraciones da StackOverflowError.
+    spark.sparkContext.setCheckpointDir(tempfile.mkdtemp(prefix="ssco-ckpt-"))
+    return spark
 
 
 def parse_args(args_list: list[str] | None = None) -> argparse.Namespace:
     """Parsea argumentos de línea de comandos para el entrenamiento."""
     parser = argparse.ArgumentParser(
-        description="Entrenamiento Modelo Base SSCO - scikit-learn"
+        description="Entrenamiento Modelo Base SSCO - Spark MLlib"
     )
-
     parser.add_argument(
         "--train_dir", type=str, default=os.getenv("SM_CHANNEL_TRAIN", "./data/input")
     )
@@ -309,32 +157,16 @@ def parse_args(args_list: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--run_id", type=str, required=True, help="Identificador único de la corrida"
     )
-    parser.add_argument(
-        "--model_name", type=str, choices=["LR", "DT", "RF", "HGB", "CB"], required=True
-    )
+    parser.add_argument("--model_name", type=str, choices=MODELOS, required=True)
     parser.add_argument("--variant", type=str, choices=["V1", "V2"], default="V2")
     parser.add_argument("--usa_pesos", type=str, choices=["si", "no"], default="si")
     parser.add_argument("--dataset_version", type=str, default="v1")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument(
-        "--n_jobs",
-        type=int,
-        default=3,
-        help="Procesos paralelos de GridSearchCV (cada uno copia X_train: cuidar la RAM)",
-    )
-    parser.add_argument(
         "--neg_ratio",
         type=int,
         default=0,
-        help="Negativos por positivo que se muestrean en train (0 = todos)",
-    )
-    parser.add_argument(
-        "--cv_esquema",
-        type=str,
-        choices=["bloques", "temporal"],
-        default="bloques",
-        help="bloques: cada fold se valida con los otros cuatro; temporal: el fold k "
-        "se valida solo con los folds anteriores (el fold 0 solo entrena)",
+        help="Negativos por positivo que se muestrean en lo que se ajusta (0 = todos)",
     )
     parser.add_argument("--ruta_salida_predicciones", type=str, default="")
     parser.add_argument("--ruta_salida_run_record", type=str, default="")
@@ -342,7 +174,7 @@ def parse_args(args_list: list[str] | None = None) -> argparse.Namespace:
         "--param_grid_json",
         type=str,
         default="",
-        help="JSON string con grilla de hiperparámetros personalizada para GridSearchCV",
+        help="JSON con la grilla de hiperparámetros (nombres de MLlib)",
     )
 
     if args_list is not None:
@@ -350,67 +182,19 @@ def parse_args(args_list: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args()
 
 
-# Columnas de texto con pocos valores distintos: se cargan como categóricas (códigos
-# enteros) porque un str de Python por celda ocupa varios GB con ~12 millones de filas.
-COLS_TEXTO_CATEGORICAS = [
-    "actividad_economica_principal",
-    "Estado",
-    "Condicion",
-    "departamento",
-    "ciiu_principal",
-    "tipo_contribuyente",
-    "ruc_prefijo",
-    "tipo_facturacion",
-    "tipo_contabilidad",
-    "split",
-]
-
-
-def _leer_parquet_compacto(rutas: list[str]) -> pd.DataFrame:
-    """Lee los parquet con las columnas de texto repetitivo como categóricas."""
-    import pyarrow as pa
-    import pyarrow.parquet as pq
-
-    tablas = []
-    for ruta in rutas:
-        columnas = set(pq.read_schema(ruta).names)
-        categoricas = [c for c in COLS_TEXTO_CATEGORICAS if c in columnas]
-        tablas.append(pq.read_table(ruta, read_dictionary=categoricas))
-    tabla = pa.concat_tables(tablas).unify_dictionaries()
-    return tabla.to_pandas(split_blocks=True, self_destruct=True)
-
-
-def cargar_datos(train_dir: str) -> pd.DataFrame:
-    """Carga el dataset de entrada en formato Parquet desde un archivo o directorio."""
-    if os.path.isfile(train_dir):
-        rutas = [train_dir]
-    else:
-        rutas = sorted(
-            glob.glob(os.path.join(train_dir, "**/*.parquet"), recursive=True)
+def cargar_datos(spark: Any, train_dir: str) -> Any:
+    """Carga el dataset Parquet (archivo o directorio, con subcarpetas) como DataFrame."""
+    if not os.path.exists(train_dir) and not train_dir.startswith("s3"):
+        raise FileNotFoundError(
+            f"No se encontraron archivos Parquet válidos en: {train_dir}"
         )
-
-    if rutas:
-        try:
-            return _leer_parquet_compacto(rutas)
-        except Exception as err:  # noqa: BLE001
-            print(f"[WARN] Lectura compacta fallida ({err}); se usa pandas.")
-            dfs = [pd.read_parquet(f) for f in rutas]
-            return pd.concat(dfs, ignore_index=True)
-
-    if os.path.exists(train_dir):
-        # Intentar leer directamente con pandas / pyarrow si es directorio parquet
-        try:
-            return pd.read_parquet(train_dir)
-        except Exception:  # noqa: BLE001, S110
-            pass
-
-    raise FileNotFoundError(
-        f"No se encontraron archivos Parquet válidos en: {train_dir}"
-    )
+    return spark.read.option("recursiveFileLookup", "true").parquet(train_dir)
 
 
-def seleccionar_columnas(df: pd.DataFrame, variant: str) -> tuple[list[str], list[str]]:
+def seleccionar_columnas(df: Any, variant: str) -> tuple[list[str], list[str]]:
     """Determina las columnas numéricas y categóricas según el esquema y variante."""
+    from pyspark.sql import functions as F
+
     candidatos_num = [
         "monto_total_soles",
         "monto_mediano_soles",
@@ -453,345 +237,495 @@ def seleccionar_columnas(df: pd.DataFrame, variant: str) -> tuple[list[str], lis
     ]
     if variant == "V1":
         candidatos_cat.extend(["Estado", "Condicion"])
-
     cat_cols = [c for c in candidatos_cat if c in df.columns]
 
     # Una columna 100% nula no aporta nada: se excluye en vez de entrar en silencio.
-    vacias = [c for c in num_cols + cat_cols if not df[c].notna().any()]
+    todas = num_cols + cat_cols
+    conteos = (
+        df.agg(*[F.count(F.col(c)).alias(c) for c in todas]).first() if todas else {}
+    )
+    vacias = [c for c in todas if not conteos[c]]
     for c in vacias:
         print(f"[WARN] Feature {c} llega 100% nula: se excluye del modelo")
     num_cols = [c for c in num_cols if c not in vacias]
     cat_cols = [c for c in cat_cols if c not in vacias]
-
     return num_cols, cat_cols
 
 
-def construir_pipeline_preprocesamiento(
-    num_cols: list[str],
-    cat_cols: list[str],
-    es_lr: bool = True,
-    denso: bool = False,
-    con_te: bool = False,
-    con_peso_te: bool = False,
-    nativo: bool = False,
-) -> ColumnTransformer:
-    """Construye el ColumnTransformer para preprocesamiento sin fuga de datos."""
+def agregar_target_encoding(df: Any, fold_te: Any, m: float = TE_M) -> tuple[Any, dict]:
+    """Agrega te_* sin fuga: misma fórmula que codificar_fuera_de_fold del job 06.
 
-    def _num_pipeline(con_log: bool) -> Pipeline:
-        steps: list[tuple[str, Any]] = []
-        if con_log:
-            # Solo la regresión logística es sensible a la escala de la cola extrema.
-            if es_lr:
-                steps.append(("winsor", WinsorizerSuperior()))
-            steps.append(("log1p", Log1pTransformer()))
-        steps.append(("imputer", SimpleImputer(strategy="median", add_indicator=True)))
-        if es_lr:
-            steps.append(("scaler", StandardScaler()))
-        return Pipeline(steps)
+    `fold_te` dice qué filas cuentan: fold >= 0 aporta a las tasas y recibe la tasa de
+    los otros folds (fuera de fold); fold -1 (validación de la ronda, test) recibe la
+    tasa con todas las filas que cuentan. Categoría nula o nueva: la prevalencia.
+    Devuelve también las tablas completas (fold -1). El modelo guardado aplica las mismas
+    tasas con TargetEncoderModel (target_encoding.py).
+    """
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
 
-    def _cat_pipeline(max_categories: int) -> Pipeline:
-        return Pipeline(
-            [
-                (
-                    "imputer",
-                    SimpleImputer(strategy="constant", fill_value="DESCONOCIDO"),
-                ),
-                (
-                    "ohe",
-                    OneHotEncoder(
-                        handle_unknown="infrequent_if_exist",
-                        max_categories=max_categories,
-                        sparse_output=True,
-                        dtype=np.float32,
-                    ),
-                ),
-            ]
+    df = df.withColumn("_fte", fold_te)
+    cuentan = df.filter(F.col("_fte") >= 0)
+    prev = cuentan.agg(F.avg(F.col("label").cast("double"))).first()[0] or 0.0
+    tablas: dict[str, Any] = {"prevalencia": float(prev), "m": m}
+    for nombre, clave in _target_encoding().claves_te():
+        por_fold = cuentan.groupBy(clave.alias("_k"), "_fte").agg(
+            F.count("*").alias("_n_f"), F.sum("label").alias("_p_f")
         )
+        w = Window.partitionBy("_k")
+        por_fold = por_fold.withColumn("_n_t", F.sum("_n_f").over(w)).withColumn(
+            "_p_t", F.sum("_p_f").over(w)
+        )
+        completa = por_fold.select(
+            "_k",
+            F.lit(-1).cast("int").alias("_fte"),
+            F.col("_n_t").alias("_n"),
+            F.col("_p_t").alias("_p"),
+        ).dropDuplicates(["_k"])
+        tabla = por_fold.select(
+            "_k",
+            F.col("_fte").cast("int"),
+            (F.col("_n_t") - F.col("_n_f")).alias("_n"),
+            (F.col("_p_t") - F.col("_p_f")).alias("_p"),
+        ).unionByName(completa)
+        tablas[nombre] = completa.drop("_fte")
+        df = (
+            df.withColumn("_k", clave)
+            .join(F.broadcast(tabla), on=["_k", "_fte"], how="left")
+            .withColumn(
+                nombre,
+                (
+                    (F.coalesce(F.col("_p"), F.lit(0)) + F.lit(m * prev))
+                    / (F.coalesce(F.col("_n"), F.lit(0)) + F.lit(m))
+                ).cast("double"),
+            )
+            .drop("_k", "_n", "_p")
+        )
+    return df.drop("_fte"), tablas
 
-    transformers: list[tuple[str, Any, list[str]]] = []
-    if nativo:
-        # Categorías crudas y primero: sus posiciones son 0..len(cat_cols)-1 (cat_features).
-        for col in cat_cols:
-            imputador = SimpleImputer(strategy="constant", fill_value="DESCONOCIDO")
-            transformers.append((f"cat_{col}", imputador, [col]))
-    num_log = [c for c in num_cols if c in COLS_LOG1P]
-    num_lin = [c for c in num_cols if c not in COLS_LOG1P]
-    if num_log:
-        transformers.append(("num_log", _num_pipeline(True), num_log))
-    if num_lin:
-        transformers.append(("num_lin", _num_pipeline(False), num_lin))
-    for col in [] if nativo else cat_cols:
-        tope = MAX_CATEGORIAS.get(col, MAX_CATEGORIAS_DEFAULT)
-        transformers.append((f"cat_{col}", _cat_pipeline(tope), [col]))
 
-    if con_te and not nativo:
-        pasos: list[tuple[str, Any]] = [("te", TargetEncoderFueraDeFold())]
-        if es_lr:
-            pasos.append(("scaler", StandardScaler()))
-        cols_te = TE_ENTRADAS + ["fold"] + (["peso_te"] if con_peso_te else [])
-        transformers.append(("te", Pipeline(pasos), cols_te))
+def submuestrear(df: Any, neg_ratio: int, seed: int) -> Any:
+    """Todos los positivos y ~neg_ratio negativos por positivo (con semilla)."""
+    from pyspark.sql import functions as F
 
-    # HistGradientBoosting no acepta matrices dispersas.
-    return ColumnTransformer(
-        transformers=transformers,
-        remainder="drop",
-        **({"sparse_threshold": 0.0} if denso or nativo else {}),
+    if neg_ratio <= 0:
+        return df
+    n_pos = df.filter(F.col("label") == 1).count()
+    n_neg = df.filter(F.col("label") == 0).count()
+    frac = min(1.0, neg_ratio * n_pos / n_neg) if n_neg else 1.0
+    return df.filter((F.col("label") == 1) | (F.rand(seed) < frac))
+
+
+def agregar_pesos(df: Any, moderado: bool = False) -> Any:
+    """Pesos de clase sobre la muestra que se ajusta.
+
+    Balanceado: n / (2 · n_clase). Moderado (RF y GBT): el positivo pesa la raíz del
+    desbalance y el negativo 1; la muestra ya viene submuestreada, así que balancear
+    del todo encima pesaría cada positivo ~200 veces.
+    """
+    from pyspark.sql import functions as F
+
+    n = df.count()
+    n_pos = df.filter(F.col("label") == 1).count()
+    n_neg = n - n_pos
+    if moderado:
+        w_pos = (n_neg / n_pos) ** 0.5 if n_pos else 1.0
+        w_neg = 1.0
+    else:
+        w_pos = n / (2.0 * n_pos) if n_pos else 1.0
+        w_neg = n / (2.0 * n_neg) if n_neg else 1.0
+    return df.withColumn(
+        "peso", F.when(F.col("label") == 1, w_pos).otherwise(w_neg).cast("double")
     )
 
 
+def construir_preprocesamiento(
+    df_ajuste: Any,
+    num_cols: list[str],
+    cat_cols: list[str],
+    te_cols: list[str],
+    es_lr: bool,
+) -> Any:
+    """Pipeline de MLlib (sin ajustar) cuyas constantes salen solo de `df_ajuste`.
+
+    Banderas de nulo, winsor p99.5 (solo LR; un tope <= 0 no recorta), log1p, mediana,
+    tope de categorías (la última junta infrecuentes y no vistas) y, en LR, one-hot y
+    estandarización. Los árboles reciben el índice de la categoría y VectorIndexer marca
+    como categórica toda variable con pocos valores. La columna de salida es `features`.
+    """
+    from pyspark.ml import Pipeline
+    from pyspark.ml.feature import (
+        Imputer,
+        OneHotEncoder,
+        SQLTransformer,
+        StandardScaler,
+        StringIndexer,
+        VectorAssembler,
+        VectorIndexer,
+    )
+    from pyspark.sql import functions as F
+
+    log_cols = [c for c in num_cols if c in COLS_LOG1P]
+    con_nulos = []
+    if num_cols:
+        nulos = df_ajuste.agg(
+            *[F.sum(F.col(c).isNull().cast("int")).alias(c) for c in num_cols]
+        ).first()
+        con_nulos = [c for c in num_cols if nulos[c]]
+    topes: dict[str, float] = {}
+    if es_lr and log_cols:
+        cuantiles = df_ajuste.approxQuantile(log_cols, [CUANTIL_WINSOR], 0.001)
+        topes = {c: q[0] for c, q in zip(log_cols, cuantiles) if q and q[0] > 0}
+
+    exprs = ["*"]
+    exprs += [f"CAST(`{c}` IS NULL AS DOUBLE) AS `{c}__nulo`" for c in con_nulos]
+    for c in num_cols:
+        x = f"CAST(`{c}` AS DOUBLE)"
+        if c in topes:
+            tope = f"CAST('{topes[c]!r}' AS DOUBLE)"
+            x = f"CASE WHEN {x} > {tope} THEN {tope} ELSE {x} END"
+        if c in COLS_LOG1P:
+            # CASE y no greatest/least: esas funciones ignoran los nulos.
+            x = f"CASE WHEN {x} IS NULL THEN NULL WHEN {x} < 0 THEN 0.0 ELSE LOG1P({x}) END"
+        exprs.append(f"{x} AS `{c}__num`")
+    exprs += [
+        f"COALESCE(CAST(`{c}` AS STRING), 'DESCONOCIDO') AS `{c}__txt`"
+        for c in cat_cols
+    ]
+    stages: list[Any] = [
+        SQLTransformer(statement=f"SELECT {', '.join(exprs)} FROM __THIS__")
+    ]
+
+    if num_cols:
+        stages.append(
+            Imputer(
+                strategy="median",
+                inputCols=[f"{c}__num" for c in num_cols],
+                outputCols=[f"{c}__imp" for c in num_cols],
+            )
+        )
+    if cat_cols:
+        stages.append(
+            StringIndexer(
+                inputCols=[f"{c}__txt" for c in cat_cols],
+                outputCols=[f"{c}__idx" for c in cat_cols],
+                stringOrderType="frequencyDesc",
+                handleInvalid="keep",
+            )
+        )
+        # El one-hot con handleInvalid="keep" suma un slot extra (categoría no vista
+        # cuando hay pocas categorías); por eso el tope es -2: así el total de columnas
+        # no pasa de MAX_CATEGORIAS y el último índice agrupa las infrecuentes.
+        tope_sql = ", ".join(
+            f"CAST(LEAST(`{c}__idx`, {MAX_CATEGORIAS.get(c, MAX_CATEGORIAS_DEFAULT) - 2}) AS DOUBLE)"
+            f" AS `{c}__cap`"
+            for c in cat_cols
+        )
+        stages.append(SQLTransformer(statement=f"SELECT *, {tope_sql} FROM __THIS__"))
+    if cat_cols and es_lr:
+        stages.append(
+            OneHotEncoder(
+                inputCols=[f"{c}__cap" for c in cat_cols],
+                outputCols=[f"{c}__ohe" for c in cat_cols],
+                dropLast=False,
+                handleInvalid="keep",
+            )
+        )
+    entradas = (
+        [f"{c}__imp" for c in num_cols]
+        + [f"{c}__nulo" for c in con_nulos]
+        + [f"{c}__ohe" if es_lr else f"{c}__cap" for c in cat_cols]
+        + te_cols
+    )
+    stages.append(VectorAssembler(inputCols=entradas, outputCol="features_raw"))
+    if not es_lr:
+        # Categorías nativas: menos columnas que el one-hot y cortes por grupos.
+        stages.append(
+            VectorIndexer(
+                inputCol="features_raw",
+                outputCol="features",
+                maxCategories=MAX_CATEGORIAS_DEFAULT,
+                handleInvalid="keep",
+            )
+        )
+    else:
+        stages.append(
+            StandardScaler(
+                inputCol="features_raw",
+                outputCol="features",
+                withMean=True,
+                withStd=True,
+            )
+        )
+    return Pipeline(stages=stages)
+
+
+def construir_clasificador(model_name: str, seed: int, usa_pesos: bool) -> Any:
+    """Clasificador de MLlib de la familia pedida (sin hiperparámetros de grilla)."""
+    from pyspark.ml.classification import (
+        DecisionTreeClassifier,
+        GBTClassifier,
+        LogisticRegression,
+        RandomForestClassifier,
+    )
+
+    comunes: dict[str, Any] = {"featuresCol": "features", "labelCol": "label"}
+    if usa_pesos:
+        comunes["weightCol"] = "peso"
+    if model_name == "LR":
+        # Las features ya llegan estandarizadas (StandardScaler).
+        return LogisticRegression(standardization=False, maxIter=200, **comunes)
+    if model_name == "DT":
+        return DecisionTreeClassifier(seed=seed, **comunes)
+    if model_name == "RF":
+        return RandomForestClassifier(
+            seed=seed,
+            featureSubsetStrategy="sqrt",
+            maxBins=MAX_BINS_ENSAMBLES,
+            **comunes,
+        )
+    return GBTClassifier(seed=seed, maxBins=MAX_BINS_ENSAMBLES, **comunes)
+
+
+def combinaciones(grilla: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    """Producto cartesiano de la grilla, en el orden de sus claves."""
+    claves = list(grilla)
+    return [dict(zip(claves, vals)) for vals in itertools.product(*grilla.values())]
+
+
+def _scores(df_pred: Any) -> tuple[np.ndarray, np.ndarray]:
+    """(label, probabilidad de la clase 1) traídos al driver."""
+    from pyspark.ml.functions import vector_to_array
+    from pyspark.sql import functions as F
+
+    pdf = df_pred.select(
+        F.col("label").cast("int").alias("y"),
+        vector_to_array(F.col("probability"))[1].alias("p"),
+    ).toPandas()
+    return pdf["y"].to_numpy(), pdf["p"].to_numpy(dtype=float)
+
+
+def ap_y_recall_1pct(y: np.ndarray, p: np.ndarray) -> dict[str, float]:
+    """AP y recall esperado en el 1 % de filas con mayor score."""
+    n_pos = int(np.sum(y == 1))
+    if n_pos == 0:
+        return {"ap": 0.0, "recall_1pct": 0.0}
+    k = int(np.ceil(0.01 * len(y)))
+    return {
+        "ap": float(average_precision_score(y, p)),
+        "recall_1pct": positivos_esperados_top_k(y, p, k) / n_pos,
+    }
+
+
+def indice_mejor(cv_res: dict[str, Any]) -> int:
+    """Combinación con mayor recall al 1 % medio en CV; en empate, mayor PR-AUC medio."""
+    orden = np.lexsort(
+        (
+            -np.asarray(cv_res["mean_test_ap"]),
+            -np.asarray(cv_res["mean_test_recall_1pct"]),
+        )
+    )
+    return int(orden[0])
+
+
+def _cargar_grilla(args: argparse.Namespace) -> dict[str, list[Any]]:
+    grilla = dict(GRILLAS_POR_DEFECTO[args.model_name])
+    if args.param_grid_json:
+        try:
+            custom = json.loads(args.param_grid_json)
+            if isinstance(custom, str):  # SageMaker puede codificar dos veces
+                custom = json.loads(custom)
+            if isinstance(custom, dict) and custom:
+                grilla = {str(k).replace("model__", ""): v for k, v in custom.items()}
+                print(
+                    f"[INFO] Grilla de hiperparámetros personalizada cargada: {grilla}"
+                )
+        except (json.JSONDecodeError, TypeError, ValueError) as e:
+            print(
+                f"[WARN] Error parseando param_grid_json: {e}. Se mantiene la grilla."
+            )
+    return {k: v if isinstance(v, list) else [v] for k, v in grilla.items()}
+
+
 def empaquetar_modelo_sagemaker(model_dir: str) -> str:
-    """Empaqueta los artefactos del modelo en model.tar.gz para SageMaker."""
+    """Empaqueta el PipelineModel (con el target encoding dentro) en model.tar.gz."""
     tar_path = os.path.join(model_dir, "model.tar.gz")
-    joblib_path = os.path.join(model_dir, "model.joblib")
     with tarfile.open(tar_path, "w:gz") as tar:
-        if os.path.exists(joblib_path):
-            tar.add(joblib_path, arcname="model.joblib")
+        tar.add(os.path.join(model_dir, "spark_model"), arcname="spark_model")
     return tar_path
+
+
+def guardar_modelo(model_dir: str, modelo: Any) -> None:
+    """Guarda el PipelineModel de MLlib en model_dir y lo empaqueta."""
+    os.makedirs(model_dir, exist_ok=True)
+    modelo.write().overwrite().save(os.path.join(model_dir, "spark_model"))
+    empaquetar_modelo_sagemaker(model_dir)
 
 
 def main(args_list: list[str] | None = None) -> int:
     """Función de entrada para el flujo de entrenamiento."""
+    from pyspark.ml import PipelineModel
+    from pyspark.sql import functions as F
+
     start_time = time.time()
     args = parse_args(args_list)
-
     print(f"[INFO] Iniciando entrenamiento SSCO Run ID: {args.run_id}")
     print(
         f"[INFO] Parametros: Modelo={args.model_name}, Variante={args.variant}, Pesos={args.usa_pesos}"
     )
+    spark = crear_sesion_spark()
+    es_lr = args.model_name == "LR"
+    usa_pesos = args.usa_pesos == "si"
 
-    # 1. Cargar y particionar datos
-    df = cargar_datos(args.train_dir)
+    # 1. Carga y selección de columnas
+    df = cargar_datos(spark, args.train_dir).withColumn(
+        "label", F.col("label").cast("double")
+    )
     num_cols, cat_cols = seleccionar_columnas(df, args.variant)
-    # Las tasas te_* se calculan dentro del Pipeline con las columnas crudas y el fold.
-    es_cb = args.model_name == "CB"
-    con_te = not es_cb and all(c in df.columns for c in TE_ENTRADAS + ["fold"])
-    if con_te and df.loc[df["split"] == "train", "fold"].nunique() < 2:
-        # Sin folds, las tasas de train no se pueden calcular fuera de fold.
-        print("[WARN] Menos de 2 folds en train: se entrena sin target encoding")
-        con_te = False
-    extra = [
-        c for c in TE_ENTRADAS + ["fold"] if con_te and c not in num_cols + cat_cols
-    ]
-    con_peso_te = con_te and args.neg_ratio > 0
-    if con_peso_te:
-        # Cada negativo muestreado representa a n_neg / (neg_ratio * n_pos) de train.
-        lab = df["label"].to_numpy()
-        tr = (df["split"] == "train").to_numpy()
-        n_pos = int(lab[tr].sum())
-        w_neg = (
-            max(1.0, (int(tr.sum()) - n_pos) / (args.neg_ratio * n_pos))
-            if n_pos
-            else 1.0
+    train = df.filter(F.col("split") == "train")
+    folds = sorted(
+        r[0]
+        for r in train.select("fold").distinct().collect()
+        if r[0] is not None and r[0] >= 0
+    )
+    con_te = all(c in df.columns for c in TE_ENTRADAS) and len(folds) >= 2
+    if len(folds) < 2:
+        # Sin folds no hay CV por bloques ni tasas fuera de fold: 5 folds por hash del RUC.
+        print(
+            "[WARN] Menos de 2 folds en train: CV por hash del RUC y sin target encoding"
         )
-        df["peso_te"] = np.where(lab == 1, 1.0, w_neg)
-        extra.append("peso_te")
-    features = num_cols + cat_cols + extra
+        df = df.withColumn(
+            "fold",
+            F.when(F.col("split") == "train", F.abs(F.hash("ruc")) % 5).otherwise(-1),
+        )
+        train = df.filter(F.col("split") == "train")
+        folds = sorted(r[0] for r in train.select("fold").distinct().collect())
+    te_cols = TE_NOMBRES if con_te else []
+    train = train.cache()
 
-    # Sin copias intermedias del DataFrame: con ~10 millones de filas cada una pesa GB.
-    es_train = (df["split"] == "train").to_numpy()
-    X_train = df.loc[es_train, features]
-    y_train: np.ndarray = np.asarray(df["label"].to_numpy()[es_train], dtype=int)
-    folds_train: np.ndarray = np.asarray(df["fold"].to_numpy()[es_train])
-
-    n_train = int(es_train.sum())
-    n_pos_train = int(y_train.sum())
-
+    n_train = train.count()
+    n_pos_train = train.filter(F.col("label") == 1).count()
     print(f"[METRIC] n_train={n_train}")
     print(f"[METRIC] n_pos_train={n_pos_train}")
 
-    # 2. Configurar Modelo y Pipeline
-    es_lr = args.model_name == "LR"
-    es_hgb = args.model_name == "HGB"
-    preprocessor = construir_pipeline_preprocesamiento(
-        num_cols,
-        cat_cols,
-        es_lr=es_lr,
-        denso=es_hgb,
-        con_te=con_te,
-        con_peso_te=con_peso_te,
-        nativo=es_cb,
-    )
-    class_weight = "balanced" if args.usa_pesos == "si" else None
+    grilla = _cargar_grilla(args)
+    combos = combinaciones(grilla)
+    clasificador = construir_clasificador(args.model_name, args.seed, usa_pesos)
 
-    if es_lr:
-        model = LogisticRegression(
-            class_weight=class_weight, random_state=args.seed, max_iter=1000
-        )
-        param_grid = {"model__C": [0.01, 0.1, 1.0, 10.0]}
-    elif es_hgb:
-        model = HistGradientBoostingClassifier(
-            class_weight=class_weight,
-            random_state=args.seed,
-            early_stopping=False,
-        )
-        param_grid = {
-            "model__learning_rate": [0.05, 0.1],
-            "model__max_iter": [200],
-            "model__max_leaf_nodes": [15, 31],
-        }
-    elif es_cb:
-        from catboost import CatBoostClassifier
+    ensamble = args.model_name in ("RF", "GBT")
 
-        # shortcut: sin parada temprana (GridSearchCV no pasa eval_set); iterations va en la grilla, usar eval_set si deja de saturar
-        # Plain y no Ordered: con ~10^5 filas muestreadas rinde parecido y entrena 2-3 veces más rápido.
-        model = CatBoostClassifier(
-            loss_function="Logloss",
-            boosting_type="Plain",
-            iterations=500,
-            learning_rate=0.05,
-            random_seed=args.seed,
-            thread_count=1,
-            verbose=0,
-            allow_writing_files=False,
-            **({"auto_class_weights": "Balanced"} if args.usa_pesos == "si" else {}),
-        )
-        param_grid = {"model__depth": [4, 6], "model__l2_leaf_reg": [10, 30]}
-    elif args.model_name == "RF":
-        # Solo hiperparámetros con equivalente en MLlib (numTrees, maxDepth,
-        # minInstancesPerNode), para migrar sin cambiar la grilla.
-        model = RandomForestClassifier(
-            class_weight="balanced_subsample" if class_weight else None,
-            max_features="sqrt",
-            random_state=args.seed,
-        )
-        param_grid = {
-            "model__n_estimators": [300],
-            "model__max_depth": [8, 16],
-            "model__min_samples_leaf": [50, 200] if n_train > 1000 else [2, 5],
-        }
-    else:
-        model = DecisionTreeClassifier(
-            class_weight=class_weight, random_state=args.seed
-        )
-        param_grid = {
-            "model__max_depth": [3, 5, 6],
-            "model__min_samples_leaf": [50, 200] if n_train > 1000 else [2, 5],
-        }
+    def _preparar(ajuste: Any) -> Any:
+        ajuste = submuestrear(ajuste, args.neg_ratio, args.seed)
+        if usa_pesos:
+            ajuste = agregar_pesos(ajuste, moderado=ensamble)
+        return ajuste
 
-    if args.param_grid_json:
-        try:
-            custom_grid = json.loads(args.param_grid_json)
-            if isinstance(custom_grid, str):  # SageMaker puede codificar dos veces
-                custom_grid = json.loads(custom_grid)
-            if isinstance(custom_grid, dict) and custom_grid:
-                param_grid = custom_grid
-                print(
-                    f"[INFO] Grilla de hiperparámetros personalizada cargada: {param_grid}"
-                )
-        except (json.JSONDecodeError, TypeError, ValueError) as e:
+    # 2. CV por bloques: en la ronda que valida el fold j, esas filas valen fold -1
+    # para el target encoding; solo se submuestrea lo que se ajusta.
+    por_combo: list[dict[str, list[float]]] = [
+        {"ap": [], "recall_1pct": []} for _ in combos
+    ]
+    for j in folds:
+        fold_te = F.when(F.col("fold") != j, F.col("fold")).otherwise(F.lit(-1))
+        ronda = agregar_target_encoding(train, fold_te)[0].cache() if con_te else train
+        ajuste = _preparar(ronda.filter(F.col("fold") != j)).cache()
+        valida = ronda.filter(F.col("fold") == j)
+        prep = construir_preprocesamiento(
+            ajuste, num_cols, cat_cols, te_cols, es_lr
+        ).fit(ajuste)
+        X_ajuste = prep.transform(ajuste).cache()
+        X_valida = prep.transform(valida).cache()
+        for i, combo in enumerate(combos):
+            modelo = clasificador.copy().setParams(**combo).fit(X_ajuste)
+            y, p = _scores(modelo.transform(X_valida))
+            m = ap_y_recall_1pct(y, p)
+            por_combo[i]["ap"].append(m["ap"])
+            por_combo[i]["recall_1pct"].append(m["recall_1pct"])
             print(
-                f"[WARN] Error parseando param_grid_json: {e}. Se mantiene grilla por defecto."
+                f"[INFO] fold={j} {combo} ap={m['ap']:.4f} recall_1pct={m['recall_1pct']:.4f}"
             )
+        for d in (X_ajuste, X_valida, ajuste):
+            d.unpersist()
+        if con_te:
+            ronda.unpersist()
 
-    full_pipeline = Pipeline(
-        [
-            ("preprocessor", preprocessor),
-            ("model", model),
-        ]
-    )
-
-    # 3. Validación Cruzada con Folds Predefinidos
-    # Si los folds predefinidos son válidos (5 folds 0..4), usar PredefinedSplit; caso contrario StratifiedKFold
-    unique_folds: np.ndarray = (
-        np.unique(folds_train[folds_train >= 0])
-        if (folds_train is not None and len(folds_train) > 0)
-        else np.array([])
-    )
-    if len(unique_folds) >= 2 and args.cv_esquema == "temporal":
-        cv_splitter = _SplitterTemporal(folds_train)
-    elif len(unique_folds) >= 2:
-        cv_splitter = PredefinedSplit(test_fold=folds_train)
-    else:
-        cv_splitter = StratifiedKFold(n_splits=5, shuffle=True, random_state=args.seed)
-
-    rng = np.random.default_rng(args.seed)
-
-    def _muestra(idx: np.ndarray) -> np.ndarray:
-        """Todos los positivos de idx y neg_ratio negativos por cada uno."""
-        pos = idx[y_train[idx] == 1]
-        neg = idx[y_train[idx] == 0]
-        n_neg = min(len(neg), args.neg_ratio * len(pos))
-        return np.sort(np.concatenate([pos, rng.choice(neg, n_neg, replace=False)]))
-
-    cv_splits: Any = cv_splitter
-    idx_ajuste = None
-    if args.neg_ratio > 0:
-        # Solo se submuestrea lo que se ajusta: cada fold se valida completo, así el
-        # PR-AUC de CV mantiene la prevalencia real y es comparable con test.
-        cv_splits = [
-            (_muestra(tr), va) for tr, va in cv_splitter.split(X_train, y_train)
-        ]
-        idx_ajuste = _muestra(np.arange(n_train))
-        print(f"[METRIC] n_train_muestra={len(idx_ajuste)}")
-
-    grid_search = GridSearchCV(
-        estimator=full_pipeline,
-        param_grid=param_grid,
-        scoring=scorer_ap_recall_1pct,
-        cv=cv_splits,
-        refit=False,  # el modelo final se ajusta abajo, sobre la misma muestra que la CV
-        n_jobs=args.n_jobs,
-        verbose=2,
-    )
-
-    # 4. Ajuste del modelo sobre Train únicamente
-    # cat_features va en fit y no en el constructor: CatBoost copia el parámetro en
-    # get_params y sklearn.clone (GridSearchCV) lo rechaza.
-    fit_params: dict[str, Any] = (
-        {"model__cat_features": list(range(len(cat_cols)))} if es_cb else {}
-    )
-    grid_search.fit(X_train, y_train, **fit_params)
-    # Con varias métricas no hay best_*: se elige con el mismo criterio que el campeón.
-    cv_res = grid_search.cv_results_
+    cv_res: dict[str, Any] = {
+        "params": combos,
+        "mean_test_ap": [float(np.mean(c["ap"])) for c in por_combo],
+        "std_test_ap": [float(np.std(c["ap"])) for c in por_combo],
+        "mean_test_recall_1pct": [float(np.mean(c["recall_1pct"])) for c in por_combo],
+        "std_test_recall_1pct": [float(np.std(c["recall_1pct"])) for c in por_combo],
+    }
     best_index = indice_mejor(cv_res)
-    best_params = cv_res["params"][best_index]
-    best_pipeline = clone(full_pipeline).set_params(**best_params)
-    if idx_ajuste is None:
-        best_pipeline.fit(X_train, y_train, **fit_params)
-    else:
-        best_pipeline.fit(X_train.iloc[idx_ajuste], y_train[idx_ajuste], **fit_params)
+    best_params = combos[best_index]
 
-    # Extraer cantidad de variables transformadas
-    X_train_trans = best_pipeline.named_steps["preprocessor"].transform(X_train)
-    n_features_trans = X_train_trans.shape[1]
+    # 3. Modelo final: target encoding con el split original y ajuste sobre la muestra
+    # completa de train.
+    if con_te:
+        fold_final = F.when(F.col("split") == "train", F.col("fold")).otherwise(
+            F.lit(-1)
+        )
+        df_final, _ = agregar_target_encoding(df, fold_final)
+    else:
+        df_final = df
+    df_final = df_final.cache()
+    ajuste = _preparar(df_final.filter(F.col("split") == "train")).cache()
+    n_muestra = ajuste.count()
+    if args.neg_ratio > 0:
+        print(f"[METRIC] n_train_muestra={n_muestra}")
+    prep = construir_preprocesamiento(ajuste, num_cols, cat_cols, te_cols, es_lr).fit(
+        ajuste
+    )
+    X_ajuste = prep.transform(ajuste)
+    modelo_clf = clasificador.copy().setParams(**best_params).fit(X_ajuste)
+    modelo_final = PipelineModel(stages=[*prep.stages, modelo_clf])
+    # El modelo guardado lleva el target encoding como primera etapa (mismas tasas que
+    # recibe test), para puntuar datos nuevos con solo load + transform.
+    modelo_guardado = modelo_final
+    if con_te:
+        cuentan = df.filter((F.col("split") == "train") & (F.col("fold") >= 0))
+        te_model = _target_encoding().TargetEncoderMEstimate(m=TE_M).fit(cuentan)
+        modelo_guardado = PipelineModel(stages=[te_model, *modelo_final.stages])
+    n_features_trans = int(modelo_clf.numFeatures)
     print(f"[METRIC] n_features_transformadas={n_features_trans}")
 
-    # 5. Métricas de CV y Entrenamiento
-    cv_mean = float(cv_res["mean_test_ap"][best_index])
-    cv_folds_scores = []
-
-    # Extraer score individual de cada fold evaluado
-    fold_keys = [k for k in cv_res if k.startswith("split") and k.endswith("_test_ap")]
-    fold_keys = sorted(fold_keys)
-    for idx, f_key in enumerate(fold_keys):
-        f_score = float(cv_res[f_key][best_index])
-        cv_folds_scores.append(f_score)
+    # 4. Métricas de CV y de entrenamiento
+    cv_mean = cv_res["mean_test_ap"][best_index]
+    cv_folds_scores = [float(x) for x in por_combo[best_index]["ap"]]
+    for f_score in cv_folds_scores:
         print(f"[METRIC] cv_pr_auc_fold={f_score:.4f}")
-
     print(f"[METRIC] cv_pr_auc_mean={cv_mean:.4f}")
-    cv_recall_1pct_mean = float(cv_res["mean_test_recall_1pct"][best_index])
-    cv_recall_1pct_std = float(cv_res["std_test_recall_1pct"][best_index])
+    cv_recall_1pct_mean = cv_res["mean_test_recall_1pct"][best_index]
+    cv_recall_1pct_std = cv_res["std_test_recall_1pct"][best_index]
     print(f"[METRIC] cv_recall_1pct_mean={cv_recall_1pct_mean:.4f}")
 
-    y_train_pred_prob = best_pipeline.predict_proba(X_train)[:, 1]
-    train_pr_auc = float(average_precision_score(y_train, y_train_pred_prob))
+    from pyspark.ml.functions import vector_to_array
+
+    columnas_salida = [
+        c
+        for c in ("ruc", "label", "split", "departamento", "contrata_con_estado")
+        if c in df_final.columns
+    ]
+    pred = modelo_final.transform(df_final).select(
+        *columnas_salida, vector_to_array(F.col("probability"))[1].alias("score")
+    )
+    df_all = pred.toPandas()
+    scores = df_all.pop("score").to_numpy(dtype=float)
+    es_train = (df_all["split"] == "train").to_numpy()
+    train_pr_auc = float(
+        average_precision_score(df_all["label"].to_numpy()[es_train], scores[es_train])
+    )
     print(f"[METRIC] train_pr_auc={train_pr_auc:.4f}")
 
     elapsed_time = round(time.time() - start_time, 2)
     print(f"[METRIC] train_seconds={elapsed_time:.2f}")
     print(f"[INFO] Hiperparametros ganadores: {best_params}")
 
-    # 6. Serialización de Artefactos de Modelo
-    os.makedirs(args.model_dir, exist_ok=True)
-    joblib_model_path = os.path.join(args.model_dir, "model.joblib")
-    joblib.dump(best_pipeline, joblib_model_path)
-    empaquetar_modelo_sagemaker(args.model_dir)
-
-    # 7. Exportación de Predicciones (C2) y Run Record (C3)
+    # 5. Artefactos del modelo, predicciones (C2) y run record (C3)
+    guardar_modelo(args.model_dir, modelo_guardado)
     exportar_predicciones_y_run_record(
-        df_all=df,
-        X_all=df[features],
-        best_pipeline=best_pipeline,
+        df_all=df_all,
+        scores=scores,
         args=args,
         cv_mean=cv_mean,
         cv_folds_scores=cv_folds_scores,
@@ -799,44 +733,30 @@ def main(args_list: list[str] | None = None) -> int:
         n_features_trans=n_features_trans,
         elapsed_time=elapsed_time,
         best_params=best_params,
-        grilla_probada=param_grid,
+        grilla_probada=grilla,
         cv_recall_1pct_mean=cv_recall_1pct_mean,
         cv_recall_1pct_std=cv_recall_1pct_std,
     )
 
-    # 8. Extraer Explicabilidad preliminar (Tarea A6)
-    feature_names = obtener_nombres_features(
-        best_pipeline.named_steps["preprocessor"], num_cols, cat_cols
-    )
+    # 6. Explicabilidad (Tarea A6)
+    nombres = nombres_features(X_ajuste.schema["features_raw" if es_lr else "features"])
     if es_lr:
-        df_coefs = extraer_explicabilidad_lr(best_pipeline, feature_names)
+        tabla = extraer_coeficientes_lr(modelo_clf, nombres)
         print("[INFO] Top 5 Features por Coeficiente Absoluto (LR):")
-        print(df_coefs.head(5)[["feature", "coeficiente", "impacto"]].to_string())
-        tabla_explicabilidad = df_coefs
-    elif args.model_name in ("RF", "CB"):
-        # Un bosque no tiene reglas legibles: solo importancias promedio de sus árboles.
-        tabla_explicabilidad = extraer_importancias_dt(best_pipeline, feature_names)
-        print(f"[INFO] Top 5 Features por importancia ({args.model_name}):")
-        print(tabla_explicabilidad.head(5).to_string())
-    elif es_hgb:
-        # Sin coeficientes ni importancias nativas: permutación sobre la muestra de ajuste.
-        X_exp = X_train if idx_ajuste is None else X_train.iloc[idx_ajuste]
-        y_exp = y_train if idx_ajuste is None else y_train[idx_ajuste]
-        tabla_explicabilidad = extraer_importancias_permutacion(
-            best_pipeline, X_exp, y_exp, seed=args.seed
-        )
-        print("[INFO] Top 5 Features por importancia de permutación (HGB):")
-        print(tabla_explicabilidad.head(5).to_string())
+        print(tabla.head(5)[["feature", "coeficiente", "impacto"]].to_string())
     else:
-        rules_text = extraer_reglas_dt(best_pipeline, feature_names, max_depth=3)
-        print("[INFO] Reglas principales de Decision Tree (profundidad <= 3):")
-        print(rules_text[:500] + "...")
-        tabla_explicabilidad = extraer_importancias_dt(best_pipeline, feature_names)
+        if args.model_name == "DT":
+            reglas = extraer_reglas_dt(modelo_clf, nombres, max_depth=3)
+            print("[INFO] Reglas principales de Decision Tree (profundidad <= 3):")
+            print(reglas[:500] + "...")
+        tabla = extraer_importancias(modelo_clf, nombres)
+        print(f"[INFO] Top 5 Features por importancia ({args.model_name}):")
+        print(tabla.head(5).to_string())
     # Tabla completa (el log solo muestra 5 filas): el orquestador la publica en S3.
-    tabla_explicabilidad.to_csv(
-        os.path.join(args.model_dir, "explicabilidad.csv"), index=False
-    )
+    tabla.to_csv(os.path.join(args.model_dir, "explicabilidad.csv"), index=False)
 
+    for d in (ajuste, df_final, train):
+        d.unpersist()
     print("[INFO] Entrenamiento y exportacion finalizada exitosamente.")
     return 0
 
