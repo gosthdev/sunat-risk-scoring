@@ -17,6 +17,7 @@ from src.models.orchestrator import (
     ejecutar_experimento_runner,
     filtrar_experimentos,
     generar_leaderboard_markdown,
+    publicar_campeon_vigente,
     publicar_modelo_vigente,
     seleccionar_modelo_campeon,
     validar_dataset_entrada,
@@ -617,3 +618,60 @@ def test_publicar_modelo_vigente_sube_la_carpeta_y_apunta_actual_json(
         "model_uri": "s3://gold/model_artifacts/R1/spark_model/",
         "dataset_version": "v3",
     }
+
+
+def _resultado_con_record(id_, run_id, recall, record_file):
+    return {
+        "id": id_,
+        "run_id": run_id,
+        "model_name": "RF",
+        "variant": "V2",
+        "status": "SUCCESS",
+        "cv_recall_1pct_mean": recall,
+        "cv_pr_auc_mean": 0.1,
+        "record_file": record_file,
+    }
+
+
+def test_publicar_campeon_usa_el_run_id_y_la_version_del_record(monkeypatch, tmp_path):
+    """Se publica el run del campeón con la dataset_version de su run_record, no la del CLI."""
+    import src.models.orchestrator as orq
+
+    record = tmp_path / "r.json"
+    record.write_text(json.dumps({"dataset_version": "v3"}))
+    llamadas = []
+    monkeypatch.setattr(orq, "publicar_modelo_vigente", lambda *a: llamadas.append(a))
+    resultados = [
+        _resultado_con_record("E1", "run-E1", 0.5, str(record)),
+        _resultado_con_record("E2", "run-E2", 0.6, str(record)),
+    ]
+    publicar_campeon_vigente("gold", resultados, "v9")
+    assert llamadas == [("gold", "run-E2", "v3")]
+
+
+def test_main_publica_el_modelo_solo_con_la_tanda_completa(monkeypatch, tmp_path):
+    """--experiments parcial no toca actual.json; ALL sí."""
+    import src.models.orchestrator as orq
+
+    todos = cargar_configuracion("config/experiments.yml")["experiments"]
+    record = tmp_path / "r.json"
+    record.write_text(json.dumps({"dataset_version": "v3"}))
+
+    def recolectar(bucket, experimentos, run_tag, output_dir):
+        return [
+            _resultado_con_record(e["id"], f"run-{e['id']}", 0.5, str(record))
+            for e in experimentos
+        ]
+
+    publicados = []
+    monkeypatch.setattr(orq, "recolectar_resultados_s3", recolectar)
+    monkeypatch.setattr(orq, "publicar_leaderboard_s3", lambda *a: None)
+    monkeypatch.setattr(orq, "generar_grafico_leaderboard", lambda *a: None)
+    monkeypatch.setattr(
+        orq, "publicar_campeon_vigente", lambda *a: publicados.append(a)
+    )
+    base = ["--target", "consolidar", "--output_dir", str(tmp_path)]
+    orchestrator_main([*base, "--experiments", todos[0]["id"]])
+    assert publicados == []
+    orchestrator_main([*base, "--experiments", "ALL"])
+    assert len(publicados) == 1
