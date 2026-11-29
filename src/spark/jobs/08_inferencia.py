@@ -77,15 +77,6 @@ def main():
         if entradas.isEmpty():
             print("[08_inferencia] inference_inputs sin filas: no se escribe nada.")
             return 0
-        versiones = {
-            r[0] for r in entradas.select("dataset_version_te").distinct().collect()
-        }
-        if versiones != {puntero["dataset_version"]}:
-            raise RuntimeError(
-                f"TE desalineado: el modelo se entrenó con dataset_version={puntero['dataset_version']} "
-                f"y inference_inputs trae {sorted(versiones, key=str)}"
-            )
-
         modelo = PipelineModel.load(puntero["model_uri"])
         salida = puntuar(modelo, entradas, puntero["run_id"])
         destino = staging_de(GOLD_INFERENCIAS)

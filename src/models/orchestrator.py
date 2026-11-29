@@ -15,6 +15,8 @@ import argparse
 import json
 import os
 import sys
+import tarfile
+import tempfile
 import time
 from typing import Any
 
@@ -427,6 +429,52 @@ def publicar_leaderboard_s3(
     )
 
 
+def publicar_modelo_vigente(bucket: str, run_id: str, dataset_version: str) -> None:
+    """Deja el PipelineModel del campeón como carpeta S3 y apunta actual.json a ella.
+
+    El job 08 carga una carpeta, no el model.tar.gz que deja SageMaker.
+    shortcut: consolidar un tag viejo apunta de nuevo a su campeón; guardar un puntero por tag si hace falta.
+    """
+    s3 = _s3_client()
+    base = f"model_artifacts/{run_id}"
+    with tempfile.TemporaryDirectory() as tmp:
+        tar = os.path.join(tmp, "model.tar.gz")
+        s3.download_file(bucket, f"{base}/output/model.tar.gz", tar)
+        with tarfile.open(tar) as t:
+            t.extractall(tmp, filter="data")
+        for raiz, _, archivos in os.walk(os.path.join(tmp, "spark_model")):
+            for a in archivos:
+                if not a.endswith(".crc"):
+                    ruta = os.path.join(raiz, a)
+                    s3.upload_file(ruta, bucket, f"{base}/{os.path.relpath(ruta, tmp)}")
+    puntero = {
+        "run_id": run_id,
+        "model_uri": f"s3://{bucket}/{base}/spark_model/",
+        "dataset_version": dataset_version,
+    }
+    s3.put_object(
+        Bucket=bucket,
+        Key="model_artifacts/actual.json",
+        Body=json.dumps(puntero).encode(),
+    )
+
+
+def publicar_campeon_vigente(
+    bucket: str, resultados: list[dict[str, Any]], dataset_version: str
+) -> None:
+    """Publica el campeón de la tanda como modelo vigente (ver publicar_modelo_vigente)."""
+    campeon_id = seleccionar_modelo_campeon(resultados).get("campeon_id")
+    campeon = next(
+        (r for r in resultados if r["id"] == campeon_id and "record_file" in r), None
+    )
+    if campeon is None:
+        return
+    # La versión con la que se entrenó manda: el job 08 la compara con la de inference_inputs.
+    with open(campeon["record_file"], encoding="utf-8") as f:
+        version = json.load(f).get("dataset_version") or dataset_version
+    publicar_modelo_vigente(bucket, campeon["run_id"], version)
+
+
 def seleccionar_modelo_campeon(
     resultados: list[dict[str, Any]],
 ) -> dict[str, Any]:
@@ -828,6 +876,13 @@ def main(args_list: list[str] | None = None) -> int:
     leaderboard_md_path = os.path.join(args.output_dir, "leaderboard.md")
     with open(leaderboard_md_path, "w", encoding="utf-8") as f:
         f.write(md_summary)
+
+    # Solo una tanda completa: con --experiments parcial el campeón podría ser peor que el vigente.
+    if (publicar or args.target == "consolidar") and len(resultados) == len(todos_exp):
+        try:
+            publicar_campeon_vigente(args.gold_bucket, resultados, dataset_version)
+        except Exception as err:  # noqa: BLE001
+            print(f"[WARN] No se pudo publicar el modelo vigente: {err}")
 
     if args.target == "consolidar":
         png = generar_grafico_leaderboard(resultados, campeon_info, args.output_dir)

@@ -289,6 +289,19 @@ resource "aws_iam_role_policy" "deploy_jobs" {
         ]
       },
       {
+        # La etapa analytics crea las vistas dash_* (CREATE OR REPLACE VIEW); solo esas tablas, no las base.
+        Sid    = "GlueCreateDashViews"
+        Effect = "Allow"
+        Action = [
+          "glue:CreateTable"
+        ]
+        Resource = [
+          "arn:aws:glue:*:*:catalog",
+          "arn:aws:glue:*:*:database/sunat_ssco",
+          "arn:aws:glue:*:*:table/sunat_ssco/dash_*"
+        ]
+      },
+      {
         # Terraform crea y configura los crawlers; CD solo los consulta y los ejecuta (06_create_glue_crawler.sh).
         Sid    = "GlueCrawlers"
         Effect = "Allow"

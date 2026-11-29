@@ -618,17 +618,11 @@ jobs:
           if [[ "${{ inputs.force == 'inferencia_dataset' || needs.gold-ruc.outputs.ran == 'true' }}" == "true" ]]; then
             FORCE_VAL="true"
           fi
-          # job06 solo existe tras entrenar: exigirlo siempre re-correría 07 en cada corrida.
-          M06=()
-          if aws s3 ls "s3://${GOLD_BUCKET}/_markers/job06_complete.json" >/dev/null 2>&1; then
-            M06=(--upstream-marker "s3://${GOLD_BUCKET}/_markers/job06_complete.json")
-          fi
           bash scripts/check_stage.sh \
             --stage inferencia_dataset \
             --marker-uri "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
             --files src/spark/jobs/07_dataset_inferencia.py "src/spark/common/*.py" \
             --upstream-marker "s3://${GOLD_BUCKET}/_markers/job03_complete.json" \
-            "${M06[@]}" \
             --gold-bucket "${GOLD_BUCKET}" \
             --force "$FORCE_VAL"
 
@@ -639,16 +633,11 @@ jobs:
       - name: Write marker
         if: steps.check.outputs.needs_run == 'true'
         run: |
-          M06=()
-          if aws s3 ls "s3://${GOLD_BUCKET}/_markers/job06_complete.json" >/dev/null 2>&1; then
-            M06=(--upstream-marker "s3://${GOLD_BUCKET}/_markers/job06_complete.json")
-          fi
           bash scripts/write_marker.sh \
             --stage inferencia_dataset \
             --marker-uri "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
             --files src/spark/jobs/07_dataset_inferencia.py "src/spark/common/*.py" \
-            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job03_complete.json" \
-            "${M06[@]}"
+            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job03_complete.json"
 
   # ============================================================================
   # ETAPA 5c: Inferencia (Job 08): puntúa con el modelo apuntado por model_artifacts/actual.json
@@ -706,7 +695,7 @@ jobs:
           bash scripts/check_stage.sh \
             --stage inferencia \
             --marker-uri "s3://${GOLD_BUCKET}/_markers/job08_complete.json" \
-            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" "$RUNNER_TEMP/actual.json" \
+            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" src/models/target_encoding.py src/spark/jobs/package_jobs.sh "$RUNNER_TEMP/actual.json" \
             --upstream-marker "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
             --gold-bucket "${GOLD_BUCKET}" \
             --force "$FORCE_VAL"
@@ -721,7 +710,7 @@ jobs:
           bash scripts/write_marker.sh \
             --stage inferencia \
             --marker-uri "s3://${GOLD_BUCKET}/_markers/job08_complete.json" \
-            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" "$RUNNER_TEMP/actual.json" \
+            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" src/models/target_encoding.py src/spark/jobs/package_jobs.sh "$RUNNER_TEMP/actual.json" \
             --upstream-marker "s3://${GOLD_BUCKET}/_markers/job07_complete.json"
 
   # ============================================================================
@@ -766,6 +755,20 @@ jobs:
       - name: Run Glue crawlers (Silver & Gold)
         if: steps.check.outputs.needs_run == 'true'
         run: bash src/analysis/queries/06_create_glue_crawler.sh
+
+      # Un mes nuevo ya está en gold_inferencias tras el crawler; las vistas solo se recrean (idempotente).
+      - name: Create dashboard views
+        if: steps.check.outputs.needs_run == 'true'
+        run: |
+          Q=src/analysis/queries
+          VISTAS=("$Q/dash_regional.sql" "$Q/dash_ranking.sql" "$Q/dash_score_distribucion.sql")
+          # Sin modelo no hay gold_inferencias y la vista no se puede crear.
+          if aws glue get-table --database-name "${GLUE_DATABASE}" --name gold_inferencias >/dev/null 2>&1; then
+            VISTAS+=("$Q/dash_inferencia.sql")
+          else
+            echo "::notice::Sin gold_inferencias: se omite dash_inferencia."
+          fi
+          bash "$Q/08_run_athena_query.sh" "${VISTAS[@]}"
 
       - name: Run Athena analytical queries
         if: steps.check.outputs.needs_run == 'true'

@@ -4,21 +4,16 @@ posteriores al último corte de entrenamiento.
 
 Misma población y exclusión de PRICOS que 06_dataset_curado, pero sin label, split ni
 folds: se puntúan todos los RUC elegibles, y `ya_ssco` marca los que ya tienen una
-resolución SSCO emitida al corte del mes (no se descartan). El target encoding usa las
-tasas del train de la versión del modelo (MODELO_DATASET_VERSION, por defecto v3).
+resolución SSCO emitida al corte del mes (no se descartan). El target encoding lo aplica
+el PipelineModel del job 08 con las tasas que guardó al entrenar.
 
 Uso: spark-submit --py-files common.zip 07_dataset_inferencia.py
 """
 
-import os
 import sys
 
-from curado import (
-    claves_target_encoding,
-    codificar_fuera_de_fold,
-    filtrar_poblacion,
-)
-from dataset_versions import cortes_inferencia, fecha_de_version
+from curado import filtrar_poblacion
+from dataset_versions import cortes_inferencia
 from pyspark.sql.functions import (
     coalesce,
     col,
@@ -31,28 +26,22 @@ from pyspark.sql.functions import (
 )
 from s3_paths import (
     GOLD_INFERENCE_INPUTS,
-    GOLD_MODEL_INPUTS,
     GOLD_RUC_FEATURES,
     SILVER_PRICOS,
     SILVER_SSCO,
     staging_de,
 )
-from spark_session_factory import create_spark_session, existe
-
-# Columnas de train que necesita el target encoding (ver claves_target_encoding).
-COLS_TRAIN_TE = ["ruc", "ciiu_principal", "departamento", "ruc_correlativo"]
+from spark_session_factory import create_spark_session
 
 
 def _norm(c):
     return format_string("%011d", col(c).cast("long"))
 
 
-def construir_inferencia(features_df, ssco_df, pricos_df, train_df, version):
+def construir_inferencia(features_df, ssco_df, pricos_df):
     """Filas de inferencia: meses > último corte de entrenamiento, sin PRICOS, con ya_ssco.
 
-    `train_df`: filas train de model_inputs (ruc, ciiu_principal, departamento,
-    ruc_correlativo, fold, label) de la versión del modelo. Devuelve None si no hay
-    meses de inferencia.
+    Devuelve None si no hay meses de inferencia.
     """
     feats = features_df.withColumn(
         "mes_referencia", col("mes_referencia").cast("string")
@@ -88,60 +77,23 @@ def construir_inferencia(features_df, ssco_df, pricos_df, train_df, version):
         .withColumnRenamed("_ruc", "ruc")
     )
 
-    # Target encoding: inferencia entra como fold -1 (ve todo el train) y no aporta a
-    # las tasas porque solo el split 'train' las calcula.
-    train = train_df.select(*COLS_TRAIN_TE, "fold", "label").withColumn(
-        "split", lit("train")
-    )
-    dataset = train.unionByName(
-        inf.select(*COLS_TRAIN_TE, "mes_referencia")
-        .withColumn("fold", lit(-1))
-        .withColumn("label", lit(None).cast("int"))
-        .withColumn("split", lit("inferencia")),
-        allowMissingColumns=True,
-    )
-    nombres_te = []
-    for nombre, _, clave in claves_target_encoding():
-        dataset = codificar_fuera_de_fold(dataset, clave, nombre)
-        nombres_te.append(nombre)
-    te = dataset.filter(col("split") == "inferencia").select(
-        "ruc", "mes_referencia", *nombres_te
-    )
-    return inf.join(te, on=["ruc", "mes_referencia"]).withColumn(
-        "dataset_version_te", lit(version)
-    )
+    return inf
 
 
 def main():
-    version = os.environ.get("MODELO_DATASET_VERSION", "v3")
-    fecha_de_version(version)  # valida la versión
-
     spark = create_spark_session("07_dataset_inferencia")
     try:
         features = spark.read.parquet(GOLD_RUC_FEATURES)
-        # Sin meses de inferencia se sale antes de tocar model_inputs (solo existe tras el job 06).
         meses = [
             str(r[0]) for r in features.select("mes_referencia").distinct().collect()
         ]
         if not cortes_inferencia(meses):
             print("[07_dataset_inferencia] Sin meses de inferencia: no se escribe nada")
             return 0
-        train = None
-        if existe(spark, GOLD_MODEL_INPUTS):
-            train = spark.read.parquet(GOLD_MODEL_INPUTS).filter(
-                (col("dataset_version") == version) & (col("split") == "train")
-            )
-        if train is None or train.isEmpty():
-            raise RuntimeError(
-                f"model_inputs sin train para la versión {version}: "
-                "corre el job 06 de esa versión antes de la inferencia"
-            )
         salida = construir_inferencia(
             features,
             spark.read.parquet(SILVER_SSCO),
             spark.read.parquet(SILVER_PRICOS),
-            train,
-            version,
         )
         if salida is None:
             print("[07_dataset_inferencia] Sin meses de inferencia: no se escribe nada")
@@ -154,7 +106,7 @@ def main():
         escrito = spark.read.parquet(staging_de(GOLD_INFERENCE_INPUTS))
         print(
             f"[07_dataset_inferencia] SALIDA gold_inference_inputs: "
-            f"filas={escrito.count()} version_te={version}"
+            f"filas={escrito.count()}"
         )
         return 0
     finally:
