@@ -24,7 +24,7 @@ from s3_paths import (
     GOLD_MODEL_ARTIFACTS,
     staging_de,
 )
-from spark_session_factory import create_spark_session
+from spark_session_factory import create_spark_session, existe
 
 COLUMNAS = [
     "run_id",
@@ -35,12 +35,6 @@ COLUMNAS = [
     "departamento",
     "mes_referencia",
 ]
-
-
-def existe(spark, uri):
-    """Existencia explícita vía Hadoop FS (local, s3, etc.); cualquier otro error se propaga."""
-    p = spark._jvm.org.apache.hadoop.fs.Path(uri)
-    return p.getFileSystem(spark._jsc.hadoopConfiguration()).exists(p)
 
 
 def leer_puntero(spark, uri):

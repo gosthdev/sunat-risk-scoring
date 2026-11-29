@@ -37,7 +37,7 @@ from s3_paths import (
     SILVER_SSCO,
     staging_de,
 )
-from spark_session_factory import create_spark_session
+from spark_session_factory import create_spark_session, existe
 
 # Columnas de train que necesita el target encoding (ver claves_target_encoding).
 COLS_TRAIN_TE = ["ruc", "ciiu_principal", "departamento", "ruc_correlativo"]
@@ -110,12 +110,6 @@ def construir_inferencia(features_df, ssco_df, pricos_df, train_df, version):
     return inf.join(te, on=["ruc", "mes_referencia"]).withColumn(
         "dataset_version_te", lit(version)
     )
-
-
-def existe(spark, uri):
-    """Existencia explícita vía Hadoop FS (local, s3, etc.); cualquier otro error se propaga."""
-    p = spark._jvm.org.apache.hadoop.fs.Path(uri)
-    return p.getFileSystem(spark._jsc.hadoopConfiguration()).exists(p)
 
 
 def main():
