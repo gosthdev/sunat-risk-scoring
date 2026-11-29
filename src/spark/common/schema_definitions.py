@@ -77,7 +77,7 @@ ORDENES_COMPRA_SCHEMA = StructType(
 # Rango de años válido para columnas de fecha. El diccionario de datos
 # reporta filas reales con años 2202 y 8202 en Órdenes de Compra (error de
 # digitación, probablemente 2022/2025/2026). Esas filas se separan a
-# bronze/quarantine en 01_ingest_bronze.py en vez de pasar como válidas.
+# silver/quarantine_ordenes_compra en 02_clean_silver.py en vez de pasar como válidas.
 VALID_YEAR_RANGE = (2000, 2026)
 
 ORDENES_COMPRA_DATE_COLUMNS = [

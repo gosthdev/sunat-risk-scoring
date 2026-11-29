@@ -570,6 +570,10 @@ run_step_once() {
   if [[ -n "${PENDING_PERIODS:-}" ]]; then
     SPARK_PARAMS+=" --conf spark.emr-serverless.driverEnv.PENDING_PERIODS=${PENDING_PERIODS// /;}"
   fi
+  # Corrida del pipeline: bronze la guarda como linaje (bronze_io.run_id).
+  if [[ -n "${GITHUB_RUN_ID:-}" ]]; then
+    SPARK_PARAMS+=" --conf spark.emr-serverless.driverEnv.GITHUB_RUN_ID=${GITHUB_RUN_ID}"
+  fi
   # Mes de referencia de 04_regional_gold: solo si se define (por defecto usa el último).
   if [[ -n "${ANIO_REFERENCIA_REGIONAL:-}" ]]; then
     SPARK_PARAMS+=" --conf spark.emr-serverless.driverEnv.ANIO_REFERENCIA_REGIONAL=${ANIO_REFERENCIA_REGIONAL}"

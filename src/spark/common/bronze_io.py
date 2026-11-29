@@ -6,9 +6,20 @@ Solo stdlib + pyspark (importado al usarlo): corre en EMR, jamás pandas,
 awswrangler, openpyxl ni pyarrow.
 """
 
+import os
+
 from incremental import borrar, ruta_particion
 
 CORRUPT_COLUMN = "_corrupt_record"
+
+# Linaje por fila: de qué archivo de raw salió, cuándo entró a bronze y en qué corrida.
+# Viven solo en bronze: silver las descarta y no forman parte del contrato de esquema.
+COLUMNAS_LINAJE = ("_source_file", "_ingested_at", "_run_id")
+
+
+def run_id(por_defecto="local"):
+    """Corrida del pipeline: GITHUB_RUN_ID (lo pasa el orquestador al driver de EMR) o `por_defecto`."""
+    return os.environ.get("GITHUB_RUN_ID", por_defecto)
 
 
 def leer_raw(spark, base, schema, periodos_):
@@ -22,8 +33,9 @@ def leer_raw(spark, base, schema, periodos_):
     por posición y llenar bronze con datos en la columna equivocada.
 
     periodos_ None lee todo `base`; con lista, solo `anio=Y/mes=MM/` y `basePath`
-    conserva anio/mes como columnas.
+    conserva anio/mes como columnas. Agrega las columnas de linaje (COLUMNAS_LINAJE).
     """
+    from pyspark.sql.functions import current_timestamp, input_file_name, lit
     from pyspark.sql.types import StructType
 
     # Copia: StructType.add muta el esquema y contaminaría el contrato.
@@ -36,9 +48,15 @@ def leer_raw(spark, base, schema, periodos_):
         .schema(schema_con_corrupto)
     )
     if periodos_ is None:
-        return lector.csv(base)
-    rutas = [ruta_particion(base, a, m, raw=True) for a, m in periodos_]
-    return lector.option("basePath", base).csv(rutas)
+        df = lector.csv(base)
+    else:
+        rutas = [ruta_particion(base, a, m, raw=True) for a, m in periodos_]
+        df = lector.option("basePath", base).csv(rutas)
+    return (
+        df.withColumn("_source_file", input_file_name())
+        .withColumn("_ingested_at", current_timestamp())
+        .withColumn("_run_id", lit(run_id(spark.sparkContext.applicationId)))
+    )
 
 
 def separar_esquema(df):

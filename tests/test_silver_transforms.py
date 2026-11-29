@@ -8,6 +8,8 @@ from fuentes.silver.ordenes_compra import (
     separar_ordenes_compra,
 )
 from fuentes.silver.padron_ruc import preparar_padron_ruc, separar_padron_ruc
+from pyspark.sql.functions import lit, to_date
+from schema_definitions import ORDENES_COMPRA_DATE_COLUMNS
 from silver_transforms import (
     MOTIVO_COL,
     CuarentenaExcedidaError,
@@ -24,6 +26,14 @@ HAS_JAVA = shutil.which("java") is not None
 
 
 @unittest.skipUnless(HAS_JAVA, "requiere Java para PySpark")
+def _con_fechas(df):
+    """Completa las 4 fechas del contrato de órdenes que el fixture no trae."""
+    for c in ORDENES_COMPRA_DATE_COLUMNS:
+        if c not in df.columns:
+            df = df.withColumn(c, lit(None).cast("date"))
+    return df
+
+
 class TestSilverTransforms(unittest.TestCase):
     spark = None
 
@@ -86,7 +96,16 @@ class TestSilverTransforms(unittest.TestCase):
     def test_ordenes_separa_entidad_y_contratista_invalidos(self):
         bronze = self.spark.createDataFrame(
             [
-                ("O1", 20100000001, "20200000002", 10.0, "lima", 2025, 1),  # válida
+                (
+                    "O1",
+                    20100000001,
+                    "20200000002",
+                    10.0,
+                    "lima",
+                    2025,
+                    1,
+                    "2025-01-10",
+                ),  # válida
                 (
                     "O2",
                     20100000001,
@@ -95,18 +114,64 @@ class TestSilverTransforms(unittest.TestCase):
                     "lima",
                     2025,
                     1,
+                    None,  # fecha nula: no es un año fuera de rango
                 ),  # sin contratista: válida
-                ("O3", 20100000001, "45678912", 5.0, "lima", 2025, 1),  # DNI
-                ("O4", 99, "20200000002", 5.0, "lima", 2025, 1),  # entidad corta
-                ("O5", None, "45678912", 5.0, "lima", 2025, 1),  # ambos
-                ("O6", 20100000001, "20200000002", -1.0, "lima", 2025, 1),  # monto < 0
+                (
+                    "O3",
+                    20100000001,
+                    "45678912",
+                    5.0,
+                    "lima",
+                    2025,
+                    1,
+                    "2025-01-10",
+                ),  # DNI
+                (
+                    "O4",
+                    99,
+                    "20200000002",
+                    5.0,
+                    "lima",
+                    2025,
+                    1,
+                    "2025-01-10",
+                ),  # entidad corta
+                ("O5", None, "45678912", 5.0, "lima", 2025, 1, "2025-01-10"),  # ambos
+                (
+                    "O6",
+                    20100000001,
+                    "20200000002",
+                    -1.0,
+                    "lima",
+                    2025,
+                    1,
+                    "2025-01-10",
+                ),  # monto < 0
+                (
+                    "O7",
+                    20100000001,
+                    "20200000002",
+                    5.0,
+                    "lima",
+                    2025,
+                    1,
+                    "2202-01-10",
+                ),  # año
+                # Dos cargas: la nueva (2202) no debe desplazar a la válida anterior.
+                ("O8", 20100000001, "20200000002", 5.0, "lima", 2025, 1, "2025-01-10"),
+                ("O8", 20100000001, "20200000002", 9.0, "lima", 2025, 2, "2202-01-10"),
             ],
             "orden string, ruc_entidad long, ruc_contratista string, "
-            "monto_total_orden_original double, departamento_entidad string, anio int, mes int",
+            "monto_total_orden_original double, departamento_entidad string, anio int, mes int, "
+            "fecha_de_emision string",
+        ).withColumn("fecha_de_emision", to_date("fecha_de_emision"))
+        silver, cuarentena = separar_ordenes_compra(
+            preparar_ordenes_compra(_con_fechas(bronze))
         )
-        silver, cuarentena = separar_ordenes_compra(preparar_ordenes_compra(bronze))
 
-        self.assertEqual(sorted(r["orden"] for r in silver.collect()), ["O1", "O2"])
+        filas = silver.collect()
+        self.assertEqual(sorted(r["orden"] for r in filas), ["O1", "O2", "O8"])
+        self.assertEqual([r["mes"] for r in filas if r["orden"] == "O8"], [1])
         motivos = {r["orden"]: r[MOTIVO_COL] for r in cuarentena.collect()}
         self.assertEqual(
             motivos,
@@ -115,6 +180,8 @@ class TestSilverTransforms(unittest.TestCase):
                 "O4": "ruc_entidad_invalido",
                 "O5": "ruc_entidad_invalido;ruc_contratista_invalido",
                 "O6": "monto_negativo",
+                "O7": "fecha_fuera_de_rango",
+                "O8": "fecha_fuera_de_rango",
             },
         )
         # Un monto negativo no se descarta en silencio: va a cuarentena con su motivo.
@@ -132,7 +199,7 @@ class TestSilverTransforms(unittest.TestCase):
             "orden string, ruc_entidad long, ruc_contratista string, "
             "monto_total_orden_original double, departamento_entidad string, anio int, mes int",
         )
-        filas = preparar_ordenes_compra(bronze).collect()
+        filas = preparar_ordenes_compra(_con_fechas(bronze)).collect()
 
         o1 = [r for r in filas if r["orden"] == "O1"]
         self.assertEqual(len(o1), 1)
@@ -149,7 +216,7 @@ class TestSilverTransforms(unittest.TestCase):
             "orden string, ruc_entidad long, ruc_contratista string, "
             "monto_total_orden_original double, departamento_entidad string, anio int, mes int",
         )
-        silver, cuarentena = separar_ordenes_compra(bronze)
+        silver, cuarentena = separar_ordenes_compra(_con_fechas(bronze))
 
         self.assertEqual([r["orden"] for r in silver.collect()], ["O3"])
         motivos = {r["orden"]: r[MOTIVO_COL] for r in cuarentena.collect()}

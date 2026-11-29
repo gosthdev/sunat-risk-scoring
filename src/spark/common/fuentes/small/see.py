@@ -26,7 +26,6 @@ def silver_see(df):
 
 
 def preparar(publicar):
-    df = wr.s3.read_csv(
-        f"{RAW_SEE}/padron_see.csv", dtype=str, usecols=list(SEE_COLUMNAS)
-    )
-    publicar("see", df, bronze_see, silver_see, BRONZE_SEE, SILVER_SEE)
+    origen = f"{RAW_SEE}/padron_see.csv"
+    df = wr.s3.read_csv(origen, dtype=str, usecols=list(SEE_COLUMNAS))
+    publicar("see", df, bronze_see, silver_see, BRONZE_SEE, SILVER_SEE, origen)

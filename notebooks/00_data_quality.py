@@ -184,8 +184,9 @@ plt.show()
 
 # %% [markdown]
 # **Interpretación:** El porcentaje de registros en cuarentena es bajo.
-# Los rechazos en Órdenes de Compra corresponden a filas con años fuera
-# de rango (2202, 8202 — errores de digitación detectados en el raw).
+# Los rechazos de bronze son filas que no calzan con el esquema. Los años
+# fuera de rango (2202, 8202 — errores de digitación detectados en el raw)
+# se rechazan en Silver, no aquí.
 # El Padrón RUC tiene rechazo cero o mínimo porque su esquema es más
 # estable.
 

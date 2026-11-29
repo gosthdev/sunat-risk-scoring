@@ -83,7 +83,7 @@ def analyze_ordenes():
     print(f"Total registros crudos (Raw): {raw_count}")
     pct_quarantine = (quarantine_count / raw_count) * 100 if raw_count > 0 else 0
     print(
-        f"Rechazados por formato o año fuera de rango (Quarantine): {quarantine_count} ({pct_quarantine:.2f}%)"
+        f"Rechazados por formato/esquema (Quarantine): {quarantine_count} ({pct_quarantine:.2f}%)"
     )
 
     silver_count = count_s3_parquet(SILVER_ORDENES_COMPRA)

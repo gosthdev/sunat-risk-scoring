@@ -13,6 +13,7 @@ cuarentena con el motivo, para poder auditarlas y reportar su tasa.
 import os
 from functools import reduce
 
+from bronze_io import COLUMNAS_LINAJE
 from pyspark.errors import AnalysisException
 from pyspark.sql import Column, DataFrame
 from pyspark.sql.functions import (
@@ -38,6 +39,7 @@ MOTIVO_RUC_ENTIDAD_INVALIDO = "ruc_entidad_invalido"
 MOTIVO_RUC_CONTRATISTA_INVALIDO = "ruc_contratista_invalido"
 MOTIVO_MONTO_NULO = "monto_nulo"
 MOTIVO_MONTO_NEGATIVO = "monto_negativo"
+MOTIVO_FECHA_FUERA_DE_RANGO = "fecha_fuera_de_rango"
 
 normalize_department_udf = udf(normalize_department, StringType())
 
@@ -266,6 +268,8 @@ def procesar(
     bronze = filtrar_periodos(spark.read.parquet(bronze_path), periodos)
     # Contrato de esquema: un cambio en la fuente falla acá, antes de escribir Silver.
     validar_esquema(bronze.schema, fuente)
+    # El linaje es de bronze: ni el reporte ni silver lo necesitan.
+    bronze = bronze.drop(*COLUMNAS_LINAJE)
     cuarentena_bronze = _leer_opcional(spark, bronze_quarantine_path)
     if cuarentena_bronze is not None:
         cuarentena_bronze = filtrar_periodos(cuarentena_bronze, periodos)

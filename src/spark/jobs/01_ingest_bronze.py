@@ -5,8 +5,9 @@ Despacha a fuentes/bronze/<fuente>.py, una por fuente registrada con capa
 bronze (config/fuentes.json): lee el crudo, aplica el esquema explícito
 (schema_definitions.py) y escribe Parquet particionado por anio/mes. No se
 limpia contenido (bronze = espejo tipado del crudo); las filas que no calzan
-con el esquema o tienen años fuera de rango (VALID_YEAR_RANGE) van a
-bronze/quarantine/ en vez de descartarse o contaminar bronze.
+con el esquema van a bronze/quarantine/ en vez de descartarse o contaminar bronze.
+Cada fila lleva su linaje (COLUMNAS_LINAJE: archivo de raw, momento de ingesta y
+corrida). Las reglas de contenido, como el rango de años, son de silver.
 
 Qué se procesa lo dicta PENDING_PERIODS (incremental.periodos): FULL, solo
 ciertos (anio, mes) o la fuente se omite. Sin la variable, todas en FULL.

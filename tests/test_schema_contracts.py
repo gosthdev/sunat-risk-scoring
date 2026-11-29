@@ -10,6 +10,7 @@ from pyspark.sql.types import (
     StringType,
     StructField,
     StructType,
+    TimestampType,
 )
 from schema_contracts import (
     CONTRATOS,
@@ -55,6 +56,9 @@ def _con_particiones(schema: StructType) -> StructType:
         StructType(list(schema.fields))
         .add("anio", IntegerType())
         .add("mes", IntegerType())
+        .add("_source_file", StringType())
+        .add("_ingested_at", TimestampType())
+        .add("_run_id", StringType())
     )
 
 

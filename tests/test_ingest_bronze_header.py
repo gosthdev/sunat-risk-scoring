@@ -24,7 +24,6 @@ class TestCabeceraCsvDeBronze(unittest.TestCase):
             SparkSession.builder.master("local[1]").appName("test-hdr").getOrCreate()
         )
         cls.inc = importlib.import_module("bronze_io")
-        cls.ordenes = importlib.import_module("fuentes.bronze.ordenes_compra")
 
     @classmethod
     def tearDownClass(cls):
@@ -47,6 +46,13 @@ class TestCabeceraCsvDeBronze(unittest.TestCase):
 
             filas = self.inc.leer_raw(self.spark, ok, esquema, None).collect()
             self.assertEqual(filas[0]["RUC"], 20100000001)
+            # Linaje: archivo de raw, momento de ingesta y corrida.
+            self.assertTrue(filas[0]["_source_file"].endswith("datos.csv"))
+            self.assertIsNotNone(filas[0]["_ingested_at"])
+            self.assertEqual(
+                filas[0]["_run_id"],
+                self.inc.run_id(self.spark.sparkContext.applicationId),
+            )
             with self.assertRaises(Py4JJavaError):
                 self.inc.leer_raw(self.spark, malo, esquema, None).collect()
 
@@ -132,18 +138,3 @@ class TestCabeceraCsvDeBronze(unittest.TestCase):
             c, q = self.inc.separar_esquema(df)
             self.inc.escribir_bronze(self.spark, "x", c, q, clean, cuar, None)
             self.assertFalse((Path(cuar) / "part-0000.parquet").exists())
-
-    def test_fecha_nula_no_se_pierde_y_anio_fuera_de_rango_va_a_cuarentena(self):
-        df = self.spark.createDataFrame(
-            [
-                ("ok", "2025-01-10", "2025-01-11"),
-                ("fecha_nula", "2025-01-10", None),
-                ("anio_malo", "8202-01-10", "2025-01-11"),
-            ],
-            "id string, f1 string, f2 string",
-        ).selectExpr("id", "to_date(f1) f1", "to_date(f2) f2")
-
-        clean, cuarentena = self.ordenes.separar_rango_fechas(df, ["f1", "f2"])
-
-        self.assertEqual(sorted(r["id"] for r in clean.collect()), ["fecha_nula", "ok"])
-        self.assertEqual([r["id"] for r in cuarentena.collect()], ["anio_malo"])
