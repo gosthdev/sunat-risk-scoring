@@ -1,7 +1,16 @@
 """Silver de Órdenes de Compra: dedupe global por orden, RUC y monto válidos."""
 
 from pyspark.sql import DataFrame
-from pyspark.sql.functions import coalesce, col, concat_ws, lit, row_number, trim, when
+from pyspark.sql.functions import (
+    coalesce,
+    col,
+    concat_ws,
+    lit,
+    row_number,
+    trim,
+    when,
+    year,
+)
 from pyspark.sql.window import Window
 from s3_paths import (
     BRONZE_ORDENES_COMPRA,
@@ -9,8 +18,10 @@ from s3_paths import (
     SILVER_ORDENES_COMPRA,
     SILVER_ORDENES_COMPRA_QUARANTINE,
 )
+from schema_definitions import ORDENES_COMPRA_DATE_COLUMNS, VALID_YEAR_RANGE
 from silver_transforms import (
     MOTIVO_COL,
+    MOTIVO_FECHA_FUERA_DE_RANGO,
     MOTIVO_MONTO_NEGATIVO,
     MOTIVO_MONTO_NULO,
     MOTIVO_RUC_CONTRATISTA_INVALIDO,
@@ -48,6 +59,9 @@ def separar_ordenes_compra(entrada: DataFrame) -> tuple[DataFrame, DataFrame]:
     - ruc_entidad debe ser un RUC de 11 dígitos.
     - ruc_contratista puede venir nulo, pero si viene debe ser un RUC de 11
       dígitos (el crudo mezcla RUC y DNI de 8 dígitos; un DNI no es un RUC).
+    - Las fechas deben tener año en VALID_YEAR_RANGE (el crudo trae 2202 y 8202 por
+      error de digitación). Una fecha nula no es un año fuera de rango. Se valida
+      después de deduplicar, así una última versión mala no deja pasar una vieja.
     - monto_total_orden_original debe existir y ser >= 0. Un monto nulo o negativo
       no se descarta en silencio: va a cuarentena con su motivo.
     """
@@ -56,7 +70,17 @@ def separar_ordenes_compra(entrada: DataFrame) -> tuple[DataFrame, DataFrame]:
         col("ruc_contratista")
     )
     monto = col("monto_total_orden_original")
-    aceptada = entidad_ok & contratista_ok & coalesce(monto >= 0, lit(False))
+    min_year, max_year = VALID_YEAR_RANGE
+    fecha_mala = lit(False)
+    for fecha in ORDENES_COMPRA_DATE_COLUMNS:
+        if fecha not in entrada.columns:
+            continue
+        fecha_mala = fecha_mala | coalesce(
+            (year(col(fecha)) < min_year) | (year(col(fecha)) > max_year), lit(False)
+        )
+    aceptada = (
+        entidad_ok & contratista_ok & coalesce(monto >= 0, lit(False)) & ~fecha_mala
+    )
 
     motivo = concat_ws(
         ";",
@@ -64,6 +88,7 @@ def separar_ordenes_compra(entrada: DataFrame) -> tuple[DataFrame, DataFrame]:
         when(~contratista_ok, lit(MOTIVO_RUC_CONTRATISTA_INVALIDO)),
         when(monto.isNull(), lit(MOTIVO_MONTO_NULO)),
         when(monto < 0, lit(MOTIVO_MONTO_NEGATIVO)),
+        when(fecha_mala, lit(MOTIVO_FECHA_FUERA_DE_RANGO)),
     )
 
     silver = entrada.filter(aceptada).withColumn(
