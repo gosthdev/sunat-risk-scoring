@@ -37,3 +37,9 @@ def create_spark_session(app_name: str) -> SparkSession:
         .config("spark.sql.parquet.mergeSchema", "true")
         .getOrCreate()
     )
+
+
+def existe(spark, uri):
+    """Existencia explícita vía Hadoop FS (local, s3, etc.); cualquier otro error se propaga."""
+    p = spark._jvm.org.apache.hadoop.fs.Path(uri)
+    return p.getFileSystem(spark._jsc.hadoopConfiguration()).exists(p)

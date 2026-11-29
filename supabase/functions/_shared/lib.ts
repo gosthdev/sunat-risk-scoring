@@ -4,7 +4,7 @@ import fuentes from "./fuentes_permitidas.json" with { type: "json" };
 export const FUENTES: Record<string, string> = fuentes;
 export const ESTADOS = [
   "firmada", "error_subida", "subida", "encolada", "intake", "pendientes",
-  "bronze", "silver", "completada", "rechazada", "duplicada", "error",
+  "bronze", "silver", "gold", "inferencia", "completada", "rechazada", "duplicada", "error",
 ] as const;
 
 export const admin = () =>

@@ -120,6 +120,20 @@ for table in "${GOLD_TABLES[@]}"; do
   fi
 done
 
+# inference_inputs puede estar vacío si no hay meses de inferencia: solo se avisa, no falla.
+if [[ "$IS_SINGLE_BUCKET" -eq 1 ]]; then
+  inf_bucket="${DATALAKE_BUCKET}"; inf_prefix="gold/inference_inputs/"
+else
+  inf_bucket="${GOLD_BUCKET}"; inf_prefix="inference_inputs/"
+fi
+inf_key=$(aws s3api list-objects-v2 --region "${AWS_REGION}" --bucket "${inf_bucket}" \
+  --prefix "${inf_prefix}" --max-items 1 --query "Contents[0].Key" --output text 2>/dev/null || true)
+if [[ -n "$inf_key" && "$inf_key" != "None" ]]; then
+  echo "  [OK] Gold [inference_inputs]: s3://${inf_bucket}/${inf_prefix} (Encontrado: ${inf_key})"
+else
+  echo "  [WARN] Gold [inference_inputs]: s3://${inf_bucket}/${inf_prefix} vacío (normal sin meses de inferencia)"
+fi
+
 # ------------------------------------------------------------------------------
 # 4. Auditoría Catálogo AWS Glue
 # ------------------------------------------------------------------------------

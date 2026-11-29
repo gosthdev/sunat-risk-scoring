@@ -2,14 +2,14 @@ import { useMemo } from 'react'
 import type { Carga, Estado } from './supabase'
 import { fmtFecha, fmtTamano } from './format'
 
-const ETAPAS = ['recibido', 'intake', 'pendientes', 'bronze', 'silver', 'completado']
+const ETAPAS = ['recibido', 'intake', 'pendientes', 'bronze', 'silver', 'gold', 'inferencia', 'completado']
 const ETAPA: Record<Estado, number> = {
   firmada: 0, error_subida: 0, subida: 0, encolada: 0, intake: 1, pendientes: 2,
-  bronze: 3, silver: 4, completada: 5, rechazada: -1, duplicada: -1, error: -1,
+  bronze: 3, silver: 4, gold: 5, inferencia: 6, completada: 7, rechazada: -1, duplicada: -1, error: -1,
 }
 const TEXTO: Record<Estado, string> = {
   firmada: 'Firmada', error_subida: 'Error de subida', subida: 'Subida', encolada: 'En cola', intake: 'Intake',
-  pendientes: 'Pendiente', bronze: 'Bronze', silver: 'Silver', completada: 'Completada',
+  pendientes: 'Pendiente', bronze: 'Bronze', silver: 'Silver', gold: 'Gold', inferencia: 'Inferencia', completada: 'Completada',
   rechazada: 'Rechazada', duplicada: 'Duplicada', error: 'Error',
 }
 const tono = (e: Estado) =>

@@ -6,21 +6,22 @@ resultados de los modelos ya entrenados. No entrena ni recalcula nada.
 
 ## 1. Resumen
 
-El dashboard tiene dos hojas:
+El dashboard tiene tres hojas:
 
 | Hoja | Fuente | Para qué sirve |
 |---|---|---|
 | **Panorama regional** | `dash_regional` | Vista por departamento: informalidad, recaudación, concentración PRICOS y score del modelo. |
 | **Ranking de fiscalización** | `dash_ranking`, `dash_score_distribucion` | Top 1000 RUC por score en el split elegido, filtros de actividad y distribución de scores por clase. |
+| **Inferencia por periodo** | `dash_inferencia` | Score y rank de cada RUC por `mes_referencia` (meses posteriores al último corte de entrenamiento), top N y concentración por departamento. |
 
 ## 2. Arquitectura
 
 ```
 Gold (S3 sunat-risk-scoring-gold)
   -> Glue crawlers (catálogo sunat_ssco)
-  -> Athena: vistas dash_regional, dash_ranking, dash_score_distribucion
-  -> QuickSight: 3 datasets SPICE (refresco diario)
-  -> Hojas "Panorama regional" y "Ranking de fiscalización"
+  -> Athena: vistas dash_regional, dash_ranking, dash_score_distribucion, dash_inferencia
+  -> QuickSight: 4 datasets SPICE (refresco diario)
+  -> Hojas "Panorama regional", "Ranking de fiscalización" e "Inferencia por periodo"
 ```
 
 Las vistas se crean una sola vez. Los datasets SPICE copian los datos de las
@@ -61,10 +62,11 @@ Para que el dashboard use el rol del proyecto, elegirlo al crear el data source.
 Permisos del rol:
 
 - Lectura S3 solo en los prefijos `regional_summary`, `ruc_features`,
-  `model_outputs/predictions`, `model_runs` y `model_metrics` del bucket
+  `model_outputs/predictions`, `model_runs`, `inferencias` y `model_metrics` del bucket
   `sunat-risk-scoring-gold`. Nunca `scoring_dataset`.
 - Lectura y escritura solo en `s3://sunat-risk-scoring-artifacts/athena-results/`.
 - Uso del workgroup Athena `sunat-ssco` y lectura del catálogo Glue `sunat_ssco`.
+- `gold/inferencias/` lo escribe el job de EMR; el rol solo lo lee.
 
 ## 4. Crear las vistas (una sola vez)
 
@@ -73,6 +75,7 @@ Las vistas están en `src/analysis/queries/`:
 - `dash_regional.sql`
 - `dash_ranking.sql`
 - `dash_score_distribucion.sql`
+- `dash_inferencia.sql`
 
 Antes de crearlas, validar las columnas y tipos de las tablas base:
 
@@ -81,7 +84,7 @@ DESCRIBE sunat_ssco.model_metrics;
 DESCRIBE sunat_ssco.gold_ruc_features;
 ```
 
-Después ejecutar los tres archivos con el script de Athena. El script no fija
+Después ejecutar los cuatro archivos con el script de Athena. El script no fija
 el perfil AWS, así que hay que indicarlo:
 
 ```bash
@@ -89,7 +92,8 @@ AWS_PROFILE=bigdata ATHENA_WORKGROUP=sunat-ssco GLUE_DATABASE=sunat_ssco \
   ./src/analysis/queries/08_run_athena_query.sh \
   src/analysis/queries/dash_regional.sql \
   src/analysis/queries/dash_ranking.sql \
-  src/analysis/queries/dash_score_distribucion.sql
+  src/analysis/queries/dash_score_distribucion.sql \
+  src/analysis/queries/dash_inferencia.sql
 ```
 
 Aviso: el script descarga el resultado como CSV local en `data/results/`. Por
@@ -107,6 +111,11 @@ SELECT COUNT(*) FROM sunat_ssco.dash_ranking;
 Las vistas se recrean con `CREATE OR REPLACE VIEW`, así que volver a ejecutar
 el script es seguro.
 
+`dash_inferencia` requiere que el crawler gold ya haya catalogado
+`gold_inferencias` (partición `mes_referencia`, posiblemente inferida como
+entero; la vista usa `CAST`). Como las demás vistas `dash_*`, se crea a mano una
+sola vez: el rol de GitHub no tiene `glue:CreateTable`.
+
 ## 5. Data source y datasets SPICE
 
 ### 5.1 Data source
@@ -116,10 +125,10 @@ el script es seguro.
 - Base: `sunat_ssco`.
 - Rol: `sunat-ssco-quicksight-role` (ver 3.2).
 
-### 5.2 Datasets (3, SPICE, refresco diario)
+### 5.2 Datasets (4, SPICE, refresco diario)
 
 Los datasets SPICE se crean **únicamente** sobre las vistas `dash_regional`,
-`dash_ranking` y `dash_score_distribucion`. Nunca sobre tablas base `gold_*`:
+`dash_ranking`, `dash_score_distribucion` y `dash_inferencia`. Nunca sobre tablas base `gold_*`:
 el rol IAM podría leerlas y `gold_ruc_features` contiene columnas que las vistas
 excluyen a propósito (por ejemplo `ruc_correlativo`).
 
@@ -128,6 +137,7 @@ excluyen a propósito (por ejemplo `ruc_correlativo`).
 | `ds_regional` | `dash_regional` | departamento, ruc_activos, pct_informalidad, recaudacion_soles, concentracion_pricos, pct_pricos_sobre_activos, run_id, model_name, variant, dataset_version, experimento, es_ultima_corrida, split, n_ruc_scoreados, n_ssco_reales, score_promedio, n_en_top_1pct, pct_top_1pct_del_depto |
 | `ds_ranking` | `dash_ranking` | run_id, model_name, variant, dataset_version, experimento, es_ultima_corrida, split, ruc, score, label, rank_en_split, percentil_rank, departamento, contrata_con_estado, tipo_contribuyente, ciiu_principal, nro_trabajadores, n_ordenes, monto_total_soles, n_entidades_distintas, es_prico, see_afiliado, antiguedad_contratacion_estado_dias, see_antiguedad_dias, see_n_tipos, cambio_estado, cambio_tipo_facturacion, meses_hueco, nuevo_en_periodo, meses_en_padron |
 | `ds_score_distribucion` | `dash_score_distribucion` | run_id, model_name, variant, dataset_version, experimento, es_ultima_corrida, split, label, bin_idx, bin_inicio, bin_fin, n_ruc, score_promedio, pct_en_bin, pr_auc, roc_auc |
+| `ds_inferencia` | `dash_inferencia` | mes_referencia, run_id, model_name, variant, dataset_version, ruc, score, rank, percentil_rank, ya_ssco, departamento, es_ultimo_mes, tipo_contribuyente, ciiu_principal, nro_trabajadores, n_ordenes, monto_total_soles, n_entidades_distintas, es_prico, see_afiliado, antiguedad_contratacion_estado_dias, see_antiguedad_dias, see_n_tipos, cambio_estado, cambio_tipo_facturacion, meses_hueco, nuevo_en_periodo, meses_en_padron |
 
 Reglas de agregación y nulos:
 
@@ -136,8 +146,13 @@ Reglas de agregación y nulos:
 - En `dash_regional`, `experimento` y `es_ultima_corrida` son `NULL` para los
   departamentos sin predicciones.
 - `pr_auc` y `roc_auc` solo vienen informadas en `split = 'test'`.
+- `ds_inferencia` no tiene `split` ni `label`: son scores de meses sin etiqueta
+  conocida, no se evalúan. `rank` y `percentil_rank` son por `mes_referencia` y
+  `run_id`.
 
-Refresco: programar el refresco diario de los tres datasets en SPICE.
+Refresco: programar el refresco diario de los cuatro datasets en SPICE. Un mes
+nuevo en `gold/inferencias/` aparece después del siguiente refresco diario, o
+antes con un refresco manual del dataset `ds_inferencia`.
 
 ## 6. Hojas
 
@@ -163,6 +178,36 @@ Fuentes: `ds_ranking` y `ds_score_distribucion`.
 - Métricas `pr_auc` y `roc_auc` del run seleccionado.
 - Filtros y orden por señales de actividad (ver 7.4). Cambian la vista de la
   tabla, no el score del modelo.
+
+### 6.3 Inferencia por periodo
+
+Fuente: `ds_inferencia`.
+
+- Control `mes_referencia` de un solo valor, con valor por defecto fijado por el
+  filtro `es_ultimo_mes = 1` (al aparecer un mes nuevo, la hoja lo toma sola).
+- Tabla top N por `rank` (filtro de N como control numérico), con `ruc` completo
+  y las columnas de contexto.
+- Barras (o mapa) por `departamento` con el conteo de RUC en el top 1%
+  (`percentil_rank <= 0.01`).
+- Histograma de `score` del mes elegido.
+- Opción para ocultar `ya_ssco = 1` y ver solo candidatos que aún no están en la
+  lista SSCO.
+- Los filtros de `run_id` y `model_name` se dejan en el modelo de la corrida de
+  inferencia; no aplican `split` ni `es_ultima_corrida`.
+
+#### Puntero del modelo de inferencia
+
+Nada escribe todavía `gold/model_artifacts/actual.json` (el entrenamiento MLlib aún no
+existe): se sube a mano. Formato:
+
+```json
+{"run_id": "...", "model_uri": "s3://.../carpeta-del-PipelineModel/", "dataset_version": "v3"}
+```
+
+- `model_uri` es la carpeta S3 del `PipelineModel` de MLlib guardado, no un `tar.gz`.
+- `dataset_version` debe coincidir con `MODELO_DATASET_VERSION` del job 07.
+- Subida: `aws s3 cp actual.json s3://sunat-risk-scoring-gold/model_artifacts/actual.json --profile bigdata`
+- Sin el puntero la etapa `inferencia` se omite con un `::notice::` y `dash_inferencia` queda vacío.
 
 ## 7. Controles
 
@@ -303,6 +348,7 @@ que exista una corrida de E5 para el `dataset_version` elegido en `model_runs`.
 - [ ] `terraform apply` en `infra/services` con `AWS_PROFILE=bigdata` y rol creado.
 - [ ] Vistas creadas (`SHOW VIEWS`) y `DESCRIBE` validado.
 - [ ] Data source Athena con workgroup `sunat-ssco` y rol `sunat-ssco-quicksight-role`.
-- [ ] Tres datasets SPICE con refresco diario y solo sobre las vistas `dash_*`.
+- [ ] Cuatro datasets SPICE con refresco diario y solo sobre las vistas `dash_*`.
 - [ ] Filtros `experimento = 'E5'` y `variant = 'V2'` fijos (sin control para lectores), control `es_ultima_corrida = 1`, filtro `dataset_version` fijado en un único valor y filtro `split = 'test'`.
+- [ ] `terraform apply` aplicado para que el rol de QuickSight lea `gold/inferencias/`, y vista `dash_inferencia` creada a mano.
 - [ ] Compartición en modo Reader y exportación deshabilitada.

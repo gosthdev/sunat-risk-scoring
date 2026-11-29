@@ -398,3 +398,24 @@ def test_fuente_nueva_en_el_registro_se_publica_sin_tocar_el_script(tmp_path):
     )
     assert res.returncode == 0, res.stderr
     assert _destinos(llamadas) == [f"{S}/quality_report/", f"{S}/see/anio=2025/mes=3/"]
+
+
+@pytest.mark.parametrize(
+    "step,sub",
+    [("07_dataset_inferencia", "inference_inputs"), ("08_inferencia", "inferencias")],
+)
+def test_inferencia_publica_completa_y_tolera_salida_ausente(tmp_path, step, sub):
+    res, llamadas = _ejecutar(tmp_path, ["SUCCESS"], step=step)
+    assert res.returncode == 0, res.stderr
+    assert [c.split()[3] for c in _syncs(llamadas)] == [
+        f"s3://sunat-risk-scoring-gold/{sub}/"
+    ]
+    # Sin modelo / sin meses de inferencia el job no escribe: no es error, se limpia la ruta viva.
+    res, llamadas = _ejecutar(
+        tmp_path, ["SUCCESS"], step=step, extra_env={"AWS_EMPTY_STAGING": "1"}
+    )
+    assert res.returncode == 0, res.stderr
+    assert _syncs(llamadas) == []
+    assert any(
+        c.startswith(f"s3 rm s3://sunat-risk-scoring-gold/{sub}/ ") for c in llamadas
+    )

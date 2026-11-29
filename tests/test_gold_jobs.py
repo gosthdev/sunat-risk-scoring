@@ -174,6 +174,33 @@ class TestGoldJobs(unittest.TestCase):
         self.assertEqual(rows["202501"], 16)
         self.assertEqual(rows["202502"], 44)
 
+    @unittest.skipUnless(HAS_JAVA, "requiere Java")
+    def test_historia_hueco_no_cuenta_meses_ausentes_de_silver(self):
+        import importlib
+
+        job03 = importlib.import_module("03_feature_gold")
+
+        def historia(filas, corte):
+            df = self.spark.createDataFrame(filas, "RUC long, mes_referencia string")
+            return {
+                r["RUC"]: r for r in job03.build_padron_historia(df, corte).collect()
+            }
+
+        # 202502 no existe en silver para nadie: no es hueco del RUC 1.
+        h = historia(
+            [(1, "202501"), (1, "202503"), (2, "202501"), (2, "202503")], "202503"
+        )
+        self.assertEqual(h[1]["meses_hueco"], 0)
+        self.assertEqual(h[1]["meses_en_padron"], 2)
+        # Contiguo: igual que con meses calendario (el RUC 1 falta en 202502).
+        h = historia(
+            [(1, "202501"), (1, "202503"), (2, "202501"), (2, "202502"), (2, "202503")],
+            "202503",
+        )
+        self.assertEqual(h[1]["meses_hueco"], 1)
+        self.assertEqual(h[2]["meses_hueco"], 0)
+        self.assertEqual(h[2]["nuevo_en_periodo"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

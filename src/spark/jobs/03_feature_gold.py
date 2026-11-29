@@ -22,24 +22,26 @@ Construye, por RUC, las features ampliadas de entrada para el modelo de scoring 
 Uso: spark-submit --py-files common.zip 03_feature_gold.py
 """
 
+import os
 import sys
 from functools import reduce
 
-from dataset_versions import parse_cortes
+from dataset_versions import cortes_inferencia, parse_cortes
 from pyspark.sql import DataFrame
 from pyspark.sql.functions import (
+    broadcast,
     coalesce,
     col,
     concat,
     count,
     countDistinct,
     datediff,
+    dense_rank,
     expr,
     format_string,
     last_day,
     lit,
     lower,
-    substring,
     to_date,
     trim,
     when,
@@ -53,6 +55,7 @@ from pyspark.sql.functions import (
 from pyspark.sql.functions import (
     sum as spark_sum,
 )
+from pyspark.sql.window import Window
 from s3_paths import (
     GOLD_REGIONAL_SUMMARY,
     GOLD_RUC_FEATURES,
@@ -180,10 +183,14 @@ def build_padron_historia(padron_df, mes_corte):
     padron = _con_mes_referencia(padron_df).filter(
         col("mes_referencia") <= str(mes_corte)
     )
-    padron = padron.withColumn("RUC", col("RUC").cast("long")).withColumn(
-        "_idx",
-        substring("mes_referencia", 1, 4).cast("int") * 12
-        + substring("mes_referencia", 5, 2).cast("int"),
+    # _idx = posición del mes entre los meses presentes (no mes calendario): un mes
+    # que falta en silver no cuenta como hueco de todos los RUC.
+    indice = padron.select("mes_referencia").distinct()
+    indice = indice.withColumn(
+        "_idx", dense_rank().over(Window.orderBy("mes_referencia"))
+    )
+    padron = padron.withColumn("RUC", col("RUC").cast("long")).join(
+        broadcast(indice), on="mes_referencia"
     )
     primer_idx = padron.agg(spark_min("_idx")).first()[0]
 
@@ -514,6 +521,19 @@ def main():
     spark = create_spark_session("03_feature_gold")
     try:
         padron_silver = spark.read.parquet(SILVER_PADRON_RUC)
+        meses_padron = [
+            r[0]
+            for r in _con_mes_referencia(padron_silver)
+            .select("mes_referencia")
+            .distinct()
+            .collect()
+        ]
+        # Meses subidos después del último corte de entrenamiento: solo para inferencia.
+        # Un GOLD_CORTES explícito se respeta tal cual.
+        if os.environ.get("GOLD_CORTES", "").strip().lower() in ("", "todas"):
+            cortes = cortes + [
+                c for c in cortes_inferencia(meses_padron) if c[0] not in dict(cortes)
+            ]
         ordenes = spark.read.parquet(SILVER_ORDENES_COMPRA)
         pricos = build_prico_flag(spark)
         see = spark.read.parquet(SILVER_SEE)

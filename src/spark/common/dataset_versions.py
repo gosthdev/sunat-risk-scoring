@@ -6,6 +6,7 @@ mes_referencia por corte) y 06_dataset_curado elige el corte de su versión. Ten
 el mapa en un solo lugar evita que 03 y 06 deriven el mes por separado.
 """
 
+import calendar
 import os
 from datetime import date
 
@@ -31,6 +32,19 @@ def mes_de_version(version: str) -> str:
 def fecha_de_version(version: str) -> str:
     mes_de_version(version)  # valida la versión
     return VERSION_CORTES[version][1]
+
+
+def cortes_inferencia(meses_padron) -> list[tuple[str, str]]:
+    """Meses del Padrón (yyyymm) posteriores al último corte de entrenamiento, como
+    [(mes, último día del mes)]. Se construyen en gold para puntuarlos; ninguna versión
+    de entrenamiento los usa.
+    """
+    ultimo = max(mes for mes, _ in VERSION_CORTES.values())
+    return [
+        (m, f"{m[:4]}-{m[4:]}-{calendar.monthrange(int(m[:4]), int(m[4:]))[1]:02d}")
+        for m in sorted({str(m) for m in meses_padron})
+        if m > ultimo
+    ]
 
 
 def parse_cortes(valor: str | None = None) -> list[tuple[str, str]]:

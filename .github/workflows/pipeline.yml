@@ -10,7 +10,7 @@ on:
         required: false
         type: choice
         default: ninguna
-        options: [ninguna, raw, small, bronze, silver, gold_ruc, gold_regional, scoring, analytics]
+        options: [ninguna, raw, small, bronze, silver, gold_ruc, gold_regional, scoring, inferencia_dataset, inferencia, analytics]
 
 permissions:
   id-token: write
@@ -452,6 +452,16 @@ jobs:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: cargas_lote-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+
+      - name: Reportar estado (Supabase)
+        continue-on-error: true
+        run: bash scripts/reportar_estado.sh gold
+
       - name: Check stage
         id: check
         run: |
@@ -583,12 +593,144 @@ jobs:
             --upstream-marker "s3://${GOLD_BUCKET}/_markers/job04_complete.json"
 
   # ============================================================================
+  # ETAPA 5b: Dataset de inferencia (Job 07): meses de Padrón posteriores al último corte de entrenamiento
+  # ============================================================================
+  inferencia-dataset:
+    name: Inference Dataset (Job 07)
+    timeout-minutes: 240
+    needs: [deploy, gold-ruc]
+    if: always() && !cancelled() && !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    environment: aws
+    outputs:
+      ran: ${{ steps.check.outputs.needs_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/aws-setup
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Check stage
+        id: check
+        run: |
+          FORCE_VAL="false"
+          if [[ "${{ inputs.force == 'inferencia_dataset' || needs.gold-ruc.outputs.ran == 'true' }}" == "true" ]]; then
+            FORCE_VAL="true"
+          fi
+          # job06 solo existe tras entrenar: exigirlo siempre re-correría 07 en cada corrida.
+          M06=()
+          if aws s3 ls "s3://${GOLD_BUCKET}/_markers/job06_complete.json" >/dev/null 2>&1; then
+            M06=(--upstream-marker "s3://${GOLD_BUCKET}/_markers/job06_complete.json")
+          fi
+          bash scripts/check_stage.sh \
+            --stage inferencia_dataset \
+            --marker-uri "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
+            --files src/spark/jobs/07_dataset_inferencia.py "src/spark/common/*.py" \
+            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job03_complete.json" \
+            "${M06[@]}" \
+            --gold-bucket "${GOLD_BUCKET}" \
+            --force "$FORCE_VAL"
+
+      - name: Submit Job 07 to EMR Serverless
+        if: steps.check.outputs.needs_run == 'true'
+        run: bash src/spark/jobs/05_submit_spark_steps.sh --only-steps 07_dataset_inferencia
+
+      - name: Write marker
+        if: steps.check.outputs.needs_run == 'true'
+        run: |
+          M06=()
+          if aws s3 ls "s3://${GOLD_BUCKET}/_markers/job06_complete.json" >/dev/null 2>&1; then
+            M06=(--upstream-marker "s3://${GOLD_BUCKET}/_markers/job06_complete.json")
+          fi
+          bash scripts/write_marker.sh \
+            --stage inferencia_dataset \
+            --marker-uri "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
+            --files src/spark/jobs/07_dataset_inferencia.py "src/spark/common/*.py" \
+            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job03_complete.json" \
+            "${M06[@]}"
+
+  # ============================================================================
+  # ETAPA 5c: Inferencia (Job 08): puntúa con el modelo apuntado por model_artifacts/actual.json
+  # Sin modelo no hace nada (ni EMR ni fallo): el job termina en success con los pasos omitidos.
+  # ============================================================================
+  inferencia:
+    name: Inference (Job 08)
+    timeout-minutes: 240
+    needs: [deploy, inferencia-dataset]
+    if: always() && !cancelled() && !contains(needs.*.result, 'failure')
+    runs-on: ubuntu-latest
+    environment: aws
+    outputs:
+      ran: ${{ steps.check.outputs.needs_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/aws-setup
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: cargas_lote-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+
+      - name: Reportar estado (Supabase)
+        continue-on-error: true
+        run: bash scripts/reportar_estado.sh inferencia
+
+      # Baja el puntero: su contenido entra al hash de la etapa, así un modelo nuevo re-puntúa.
+      # Solo "no existe" (404) significa sin modelo; cualquier otro error de S3 hace fallar el job.
+      - name: Buscar modelo vigente
+        id: modelo
+        run: |
+          if ERR=$(aws s3 cp "s3://${GOLD_BUCKET}/model_artifacts/actual.json" "$RUNNER_TEMP/actual.json" --only-show-errors 2>&1); then
+            echo "existe=true" >> "$GITHUB_OUTPUT"
+          elif grep -qE "404|NoSuchKey|Not Found" <<< "$ERR"; then
+            echo "::notice::Sin modelo (model_artifacts/actual.json no existe): se omite la inferencia."
+            echo "existe=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "$ERR" >&2
+            exit 1
+          fi
+
+      - name: Check stage
+        id: check
+        if: steps.modelo.outputs.existe == 'true'
+        run: |
+          FORCE_VAL="false"
+          if [[ "${{ inputs.force == 'inferencia' || needs.inferencia-dataset.outputs.ran == 'true' }}" == "true" ]]; then
+            FORCE_VAL="true"
+          fi
+          bash scripts/check_stage.sh \
+            --stage inferencia \
+            --marker-uri "s3://${GOLD_BUCKET}/_markers/job08_complete.json" \
+            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" "$RUNNER_TEMP/actual.json" \
+            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
+            --gold-bucket "${GOLD_BUCKET}" \
+            --force "$FORCE_VAL"
+
+      - name: Submit Job 08 to EMR Serverless
+        if: steps.check.outputs.needs_run == 'true'
+        run: bash src/spark/jobs/05_submit_spark_steps.sh --only-steps 08_inferencia
+
+      - name: Write marker
+        if: steps.check.outputs.needs_run == 'true'
+        run: |
+          bash scripts/write_marker.sh \
+            --stage inferencia \
+            --marker-uri "s3://${GOLD_BUCKET}/_markers/job08_complete.json" \
+            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" "$RUNNER_TEMP/actual.json" \
+            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job07_complete.json"
+
+  # ============================================================================
   # ETAPA 6: Analytics (Glue Crawlers + Athena Queries)
   # ============================================================================
   analytics:
     name: Glue Crawlers and Athena
     timeout-minutes: 60
-    needs: [scoring]
+    needs: [scoring, inferencia-dataset, inferencia]
     if: always() && !cancelled() && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     environment: aws
@@ -603,14 +745,21 @@ jobs:
         id: check
         run: |
           FORCE_VAL="false"
-          if [[ "${{ inputs.force == 'analytics' || needs.scoring.outputs.ran == 'true' }}" == "true" ]]; then
+          if [[ "${{ inputs.force == 'analytics' || needs.scoring.outputs.ran == 'true' || needs.inferencia-dataset.outputs.ran == 'true' || needs.inferencia.outputs.ran == 'true' }}" == "true" ]]; then
             FORCE_VAL="true"
+          fi
+          # job08 solo existe si ya hubo modelo: exigirlo siempre re-crawlearía en cada corrida.
+          M08=()
+          if aws s3 ls "s3://${GOLD_BUCKET}/_markers/job08_complete.json" >/dev/null 2>&1; then
+            M08=(--upstream-marker "s3://${GOLD_BUCKET}/_markers/job08_complete.json")
           fi
           bash scripts/check_stage.sh \
             --stage analytics \
             --marker-uri "s3://${ARTIFACTS_BUCKET}/_markers/analytics_complete.json" \
             --files "src/analysis/queries/*.sql" "src/analysis/queries/*.sh" \
             --upstream-marker "s3://${GOLD_BUCKET}/_markers/job05_complete.json" \
+            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
+            "${M08[@]}" \
             --glue-database "${GLUE_DATABASE}" \
             --force "$FORCE_VAL"
 
@@ -629,11 +778,17 @@ jobs:
       - name: Write marker
         if: steps.check.outputs.needs_run == 'true'
         run: |
+          M08=()
+          if aws s3 ls "s3://${GOLD_BUCKET}/_markers/job08_complete.json" >/dev/null 2>&1; then
+            M08=(--upstream-marker "s3://${GOLD_BUCKET}/_markers/job08_complete.json")
+          fi
           bash scripts/write_marker.sh \
             --stage analytics \
             --marker-uri "s3://${ARTIFACTS_BUCKET}/_markers/analytics_complete.json" \
             --files "src/analysis/queries/*.sql" "src/analysis/queries/*.sh" \
-            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job05_complete.json"
+            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job05_complete.json" \
+            --upstream-marker "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
+            "${M08[@]}"
 
   # ============================================================================
   # ETAPA 7: Verificación de salud e integridad del Data Lake (smoke test)
@@ -661,7 +816,7 @@ jobs:
   notificar:
     name: Notify Portal
     timeout-minutes: 10
-    needs: [deploy, raw, small, bronze, silver, gold-ruc, gold-regional, scoring, analytics, verify]
+    needs: [deploy, raw, small, bronze, silver, gold-ruc, gold-regional, scoring, inferencia-dataset, inferencia, analytics, verify]
     if: always()
     runs-on: ubuntu-latest
     environment: aws
@@ -680,7 +835,7 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
         run: |
-          # Cuenta intake, raw y small/bronze/silver (skipped = una etapa previa cayó y no se llegó
+          # Cuenta intake, raw y small/bronze/silver/gold-ruc/inferencia-dataset/inferencia/analytics (skipped = una etapa previa cayó y no se llegó
           # a procesar). Una conversión fallida en raw hace fallar raw: las cargas de ese lote quedan en error.
-          FALLO=$(jq -r '[(if .raw.outputs.intake == "failure" then "intake" elif (.raw.result | IN("failure","cancelled")) then "raw" else empty end), (["small","bronze","silver"][] as $k | select(.[$k].result | IN("failure","cancelled","skipped")) | $k)] | .[0] // empty' <<< "$NEEDS_JSON")
+          FALLO=$(jq -r '[(if .raw.outputs.intake == "failure" then "intake" elif (.raw.result | IN("failure","cancelled")) then "raw" else empty end), (["small","bronze","silver","gold-ruc","inferencia-dataset","inferencia","analytics"][] as $k | select(.[$k].result | IN("failure","cancelled","skipped")) | $k)] | .[0] // empty' <<< "$NEEDS_JSON")
           bash scripts/reportar_estado.sh "$([[ -n "$FALLO" ]] && echo error || echo completada)" "${FALLO:+El pipeline falló en $FALLO}"
