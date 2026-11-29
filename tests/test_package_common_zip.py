@@ -26,6 +26,8 @@ def test_zip_incluye_init_y_registro():
     for capa in ("", "small/", "bronze/", "silver/"):
         assert f"fuentes/{capa}__init__.py" in nombres
     assert "s3_paths.py" in nombres
+    # El PipelineModel guardado importa `target_encoding`: sin él el job 08 no carga el modelo.
+    assert "target_encoding.py" in nombres
     assert registro == json.loads((_ROOT / "config/fuentes.json").read_text())
 
 

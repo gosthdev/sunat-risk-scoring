@@ -706,7 +706,7 @@ jobs:
           bash scripts/check_stage.sh \
             --stage inferencia \
             --marker-uri "s3://${GOLD_BUCKET}/_markers/job08_complete.json" \
-            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" "$RUNNER_TEMP/actual.json" \
+            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" src/models/target_encoding.py src/spark/jobs/package_jobs.sh "$RUNNER_TEMP/actual.json" \
             --upstream-marker "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
             --gold-bucket "${GOLD_BUCKET}" \
             --force "$FORCE_VAL"
@@ -721,7 +721,7 @@ jobs:
           bash scripts/write_marker.sh \
             --stage inferencia \
             --marker-uri "s3://${GOLD_BUCKET}/_markers/job08_complete.json" \
-            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" "$RUNNER_TEMP/actual.json" \
+            --files src/spark/jobs/08_inferencia.py "src/spark/common/*.py" src/models/target_encoding.py src/spark/jobs/package_jobs.sh "$RUNNER_TEMP/actual.json" \
             --upstream-marker "s3://${GOLD_BUCKET}/_markers/job07_complete.json"
 
   # ============================================================================
