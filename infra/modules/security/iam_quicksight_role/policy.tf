@@ -97,6 +97,28 @@ resource "aws_iam_role_policy" "analytics_read" {
         Resource = [for p in local.gold_read_prefixes : "${var.gold_bucket_arn}/${p}/*"]
       },
       {
+        # v_valor_percentiles suma las órdenes de compra por RUC: solo ese prefijo de silver.
+        Sid      = "SilverOrdenesCompraRead"
+        Effect   = "Allow"
+        Action   = ["s3:GetBucketLocation"]
+        Resource = [var.silver_bucket_arn]
+      },
+      {
+        Sid      = "SilverOrdenesCompraList"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = [var.silver_bucket_arn]
+        Condition = {
+          StringLike = { "s3:prefix" = ["ordenes_compra", "ordenes_compra/*"] }
+        }
+      },
+      {
+        Sid      = "SilverOrdenesCompraGet"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${var.silver_bucket_arn}/ordenes_compra/*"]
+      },
+      {
         # ListBucketMultipartUploads es de bucket y no admite condición s3:prefix.
         Sid      = "AthenaResultsBucketLevel"
         Effect   = "Allow"
