@@ -10,6 +10,7 @@ locals {
     "ruc_features",
     "model_outputs/predictions",
     "model_runs",
+    "inferencias",
     "model_metrics",
   ]
 }
