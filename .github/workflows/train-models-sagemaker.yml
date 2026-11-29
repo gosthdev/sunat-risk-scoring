@@ -105,8 +105,10 @@ jobs:
           bash src/spark/jobs/05_submit_spark_steps.sh --only-steps 06_dataset_curado
 
       # Marcador que hace re-ejecutar el Job 07 (sus tasas TE salen de model_inputs).
+      # Solo para la versión del modelo (v3, el default de MODELO_DATASET_VERSION en el Job 07):
+      # reconstruir v1/v2 no cambia las tasas que usa el 07.
       - name: Write job06 marker
-        if: steps.check.outputs.needs_build == 'true'
+        if: steps.check.outputs.needs_build == 'true' && env.DATASET_VERSION == 'v3'
         run: |
           bash scripts/write_marker.sh \
             --stage dataset_curado \
