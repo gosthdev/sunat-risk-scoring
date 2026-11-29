@@ -112,17 +112,38 @@ def construir_inferencia(features_df, ssco_df, pricos_df, train_df, version):
     )
 
 
+def existe(spark, uri):
+    """Existencia explícita vía Hadoop FS (local, s3, etc.); cualquier otro error se propaga."""
+    p = spark._jvm.org.apache.hadoop.fs.Path(uri)
+    return p.getFileSystem(spark._jsc.hadoopConfiguration()).exists(p)
+
+
 def main():
     version = os.environ.get("MODELO_DATASET_VERSION", "v3")
     fecha_de_version(version)  # valida la versión
 
     spark = create_spark_session("07_dataset_inferencia")
     try:
-        train = spark.read.parquet(GOLD_MODEL_INPUTS).filter(
-            (col("dataset_version") == version) & (col("split") == "train")
-        )
+        features = spark.read.parquet(GOLD_RUC_FEATURES)
+        # Sin meses de inferencia se sale antes de tocar model_inputs (solo existe tras el job 06).
+        meses = [
+            str(r[0]) for r in features.select("mes_referencia").distinct().collect()
+        ]
+        if not cortes_inferencia(meses):
+            print("[07_dataset_inferencia] Sin meses de inferencia: no se escribe nada")
+            return 0
+        train = None
+        if existe(spark, GOLD_MODEL_INPUTS):
+            train = spark.read.parquet(GOLD_MODEL_INPUTS).filter(
+                (col("dataset_version") == version) & (col("split") == "train")
+            )
+        if train is None or train.isEmpty():
+            raise RuntimeError(
+                f"model_inputs sin train para la versión {version}: "
+                "corre el job 06 de esa versión antes de la inferencia"
+            )
         salida = construir_inferencia(
-            spark.read.parquet(GOLD_RUC_FEATURES),
+            features,
             spark.read.parquet(SILVER_SSCO),
             spark.read.parquet(SILVER_PRICOS),
             train,

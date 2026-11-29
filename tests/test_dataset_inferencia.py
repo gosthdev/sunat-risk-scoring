@@ -92,6 +92,19 @@ class TestDatasetInferencia(unittest.TestCase):
         feats = self.spark.createDataFrame([self._feat(1, "202603")], ESQUEMA_FEATURES)
         self.assertIsNone(job07.construir_inferencia(feats, None, None, None, "v3"))
 
+    def test_main_sin_train_falla(self):
+        # model_inputs inexistente (o sin train de la versión): error explícito, no TE en 0
+        from unittest import mock
+
+        feats = self.spark.createDataFrame([self._feat(1, "202604")], ESQUEMA_FEATURES)
+        with (
+            mock.patch.object(job07, "create_spark_session") as cs,
+            mock.patch.object(job07, "existe", return_value=False),
+        ):
+            cs.return_value.read.parquet.return_value = feats
+            with self.assertRaisesRegex(RuntimeError, "model_inputs sin train"):
+                job07.main()
+
 
 if __name__ == "__main__":
     unittest.main()
