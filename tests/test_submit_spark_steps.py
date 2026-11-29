@@ -302,7 +302,7 @@ def test_periodos_parciales_publican_solo_esas_particiones(tmp_path):
         tmp_path,
         ["SUCCESS"],
         step="02_clean_silver",
-        extra_env={"PENDING_PERIODS": "padron_ruc=2025-02"},
+        extra_env={"PENDING_PERIODS": "padron_ruc=2025-02", "GITHUB_RUN_ID": "987"},
     )
     assert res.returncode == 0, res.stderr
     assert _destinos(llamadas) == [
@@ -311,6 +311,7 @@ def test_periodos_parciales_publican_solo_esas_particiones(tmp_path):
         f"{S}/quarantine_padron_ruc/anio=2025/mes=2/",
     ]
     assert "driverEnv.PENDING_PERIODS=padron_ruc=2025-02" in _lanzamientos(llamadas)[0]
+    assert "driverEnv.GITHUB_RUN_ID=987" in _lanzamientos(llamadas)[0]
 
 
 def test_varios_periodos_van_separados_por_punto_y_coma_al_driver(tmp_path):

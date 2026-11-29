@@ -6,6 +6,8 @@ Solo stdlib + pyspark (importado al usarlo): corre en EMR, jamás pandas,
 awswrangler, openpyxl ni pyarrow.
 """
 
+import os
+
 from incremental import borrar, ruta_particion
 
 CORRUPT_COLUMN = "_corrupt_record"
@@ -13,6 +15,11 @@ CORRUPT_COLUMN = "_corrupt_record"
 # Linaje por fila: de qué archivo de raw salió, cuándo entró a bronze y en qué corrida.
 # Viven solo en bronze: silver las descarta y no forman parte del contrato de esquema.
 COLUMNAS_LINAJE = ("_source_file", "_ingested_at", "_run_id")
+
+
+def run_id(por_defecto="local"):
+    """Corrida del pipeline: GITHUB_RUN_ID (lo pasa el orquestador al driver de EMR) o `por_defecto`."""
+    return os.environ.get("GITHUB_RUN_ID", por_defecto)
 
 
 def leer_raw(spark, base, schema, periodos_):
@@ -48,7 +55,7 @@ def leer_raw(spark, base, schema, periodos_):
     return (
         df.withColumn("_source_file", input_file_name())
         .withColumn("_ingested_at", current_timestamp())
-        .withColumn("_run_id", lit(spark.sparkContext.applicationId))
+        .withColumn("_run_id", lit(run_id(spark.sparkContext.applicationId)))
     )
 
 

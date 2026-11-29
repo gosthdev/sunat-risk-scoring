@@ -29,12 +29,11 @@ Uso: python 00_prepare_small_datasets.py
 """
 
 import importlib
-import os
 import sys
 
 import awswrangler as wr
 import pandas as pd
-from bronze_io import COLUMNAS_LINAJE
+from bronze_io import COLUMNAS_LINAJE, run_id
 from incremental import fuentes_de, periodos
 
 
@@ -51,7 +50,7 @@ def _publicar(nombre, df_raw, bronze, silver, ruta_bronze, ruta_silver, origen):
     df_bronze = bronze(df_raw).assign(
         _source_file=origen,
         _ingested_at=pd.Timestamp.now(tz="UTC"),
-        _run_id=os.environ.get("GITHUB_RUN_ID", "local"),
+        _run_id=run_id(),
     )
     _a_parquet(df_bronze, ruta_bronze)
     df_silver = silver(
