@@ -113,8 +113,9 @@ el script es seguro.
 
 `dash_inferencia` requiere que el crawler gold ya haya catalogado
 `gold_inferencias` (partición `mes_referencia`, posiblemente inferida como
-entero; la vista usa `CAST`). Como las demás vistas `dash_*`, se crea a mano una
-sola vez: el rol de GitHub no tiene `glue:CreateTable`.
+entero; la vista usa `CAST`). La etapa `analytics` del pipeline recrea las cuatro vistas en cada corrida
+(el rol de GitHub tiene `glue:CreateTable` solo sobre `dash_*`, definido en
+Terraform: aplicar `infra/services` una vez). Sin `gold_inferencias`, la etapa omite `dash_inferencia`.
 
 ## 5. Data source y datasets SPICE
 
@@ -137,7 +138,7 @@ excluyen a propósito (por ejemplo `ruc_correlativo`).
 | `ds_regional` | `dash_regional` | departamento, ruc_activos, pct_informalidad, recaudacion_soles, concentracion_pricos, pct_pricos_sobre_activos, run_id, model_name, variant, dataset_version, experimento, run_tag, es_ultima_corrida, es_campeon, cv_recall_1pct_mean, cv_pr_auc_mean, split, n_ruc_scoreados, n_ssco_reales, score_promedio, n_en_top_1pct, pct_top_1pct_del_depto |
 | `ds_ranking` | `dash_ranking` | run_id, model_name, variant, dataset_version, experimento, run_tag, es_ultima_corrida, es_campeon, cv_recall_1pct_mean, cv_pr_auc_mean, split, ruc, score, label, rank_en_split, percentil_rank, departamento, contrata_con_estado, tipo_contribuyente, ciiu_principal, nro_trabajadores, n_ordenes, monto_total_soles, n_entidades_distintas, es_prico, see_afiliado, antiguedad_contratacion_estado_dias, see_antiguedad_dias, see_n_tipos, cambio_estado, cambio_tipo_facturacion, meses_hueco, nuevo_en_periodo, meses_en_padron |
 | `ds_score_distribucion` | `dash_score_distribucion` | run_id, model_name, variant, dataset_version, experimento, run_tag, es_ultima_corrida, es_campeon, cv_recall_1pct_mean, cv_pr_auc_mean, split, label, bin_idx, bin_inicio, bin_fin, n_ruc, score_promedio, pct_en_bin, pr_auc, roc_auc |
-| `ds_inferencia` | `dash_inferencia` | mes_referencia, run_id, model_name, variant, dataset_version, ruc, score, rank, percentil_rank, ya_ssco, departamento, es_ultimo_mes, tipo_contribuyente, ciiu_principal, nro_trabajadores, n_ordenes, monto_total_soles, n_entidades_distintas, es_prico, see_afiliado, antiguedad_contratacion_estado_dias, see_antiguedad_dias, see_n_tipos, cambio_estado, cambio_tipo_facturacion, meses_hueco, nuevo_en_periodo, meses_en_padron |
+| `ds_inferencia` | `dash_inferencia` | mes_referencia, run_id, model_name, variant, dataset_version, ruc, score, rank, percentil_rank, lift, es_senal, ya_ssco, departamento, es_ultimo_mes, tipo_contribuyente, ciiu_principal, nro_trabajadores, n_ordenes, monto_total_soles, n_entidades_distintas, es_prico, see_afiliado, antiguedad_contratacion_estado_dias, see_antiguedad_dias, see_n_tipos, cambio_estado, cambio_tipo_facturacion, meses_hueco, nuevo_en_periodo, meses_en_padron |
 
 Reglas de agregación y nulos:
 
@@ -193,6 +194,10 @@ Fuente: `ds_inferencia`.
 - Barras (o mapa) por `departamento` con el conteo de RUC en el top 1%
   (`percentil_rank <= 0.01`).
 - Histograma de `score` del mes elegido.
+- Decisión: `es_senal = 1` marca el top 1% del mes (candidato SSCO). El score es una
+  probabilidad y la tasa base es ~0.05%: un umbral fijo no marcaría a nadie. Rotular que en
+  la CV del campeón ese top 1% captura ~55% de los SSCO reales (`cv_recall_1pct_mean`) con
+  PR-AUC ~0.13: es priorización, no certeza. `lift` = score / score medio del mes.
 - Opción para ocultar `ya_ssco = 1` y ver solo candidatos que aún no están en la
   lista SSCO.
 - Los filtros de `run_id` y `model_name` se dejan en el modelo de la corrida de
