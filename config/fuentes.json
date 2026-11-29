@@ -2,6 +2,7 @@
   "compartidos": {
     "small": [
       "src/spark/jobs/00_prepare_small_datasets.py",
+      "src/spark/common/bronze_io.py",
       "src/spark/common/ruc_pandas.py",
       "src/spark/common/s3_paths.py",
       "src/spark/common/incremental.py"
@@ -16,6 +17,7 @@
     ],
     "silver": [
       "src/spark/jobs/02_clean_silver.py",
+      "src/spark/common/bronze_io.py",
       "src/spark/common/silver_transforms.py",
       "src/spark/common/schema_contracts.py",
       "src/spark/common/schema_definitions.py",
