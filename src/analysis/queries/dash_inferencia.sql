@@ -1,6 +1,9 @@
 -- Vista para QuickSight: inferencia por periodo (score y rank de cada RUC en cada mes_referencia), con features.
 -- Sin límite de rank: QuickSight filtra el top N. Para el top 1% usar percentil_rank <= 0.01.
 -- es_ultimo_mes = 1 para el mes_referencia más reciente (valor por defecto del control de mes).
+-- es_senal = 1 si el RUC está en el top 1% del mes (percentil_rank <= 0.01): es la decisión "candidato SSCO". El score solo es una
+--   probabilidad y la tasa base es ~0.05%, así que un umbral fijo (p. ej. 0.5) no marcaría a nadie.
+-- lift = score / score promedio del mes: cuántas veces supera al RUC típico (confianza relativa).
 -- ya_ssco = 1 si el RUC ya estaba en la lista SSCO al corte de ese mes (ocultarlo para ver solo candidatos nuevos).
 -- Une gold_ruc_features por el mismo mes_referencia (sin mapa_version), así los meses nuevos entran solos.
 -- antiguedad_contratacion_estado_dias es un proxy (primera orden de compra), no la antigüedad real del RUC.
@@ -16,6 +19,7 @@ WITH inf AS (
         ya_ssco,
         departamento,
         COUNT(*) OVER (PARTITION BY mes_referencia, run_id)              AS n_en_mes,
+        AVG(score) OVER (PARTITION BY mes_referencia, run_id)            AS score_medio,
         MAX(CAST(mes_referencia AS VARCHAR)) OVER ()                     AS ultimo_mes
     FROM sunat_ssco.gold_inferencias
 )
@@ -29,6 +33,8 @@ SELECT
     i.score,
     i.rank,
     i.rank * 1.0 / i.n_en_mes                                            AS percentil_rank,
+    i.score / NULLIF(i.score_medio, 0)                                   AS lift,
+    CASE WHEN i.rank * 1.0 / i.n_en_mes <= 0.01 THEN 1 ELSE 0 END        AS es_senal,
     i.ya_ssco,
     i.departamento,
     CASE WHEN i.mes_referencia = i.ultimo_mes THEN 1 ELSE 0 END          AS es_ultimo_mes,
