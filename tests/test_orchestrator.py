@@ -17,6 +17,7 @@ from src.models.orchestrator import (
     ejecutar_experimento_runner,
     filtrar_experimentos,
     generar_leaderboard_markdown,
+    publicar_modelo_vigente,
     seleccionar_modelo_campeon,
     validar_dataset_entrada,
 )
@@ -574,3 +575,45 @@ def test_record_viejo_con_mejor_pr_auc_no_pierde_por_no_traer_recall():
     campeon = seleccionar_modelo_campeon(resultados)
     assert campeon["campeon_id"] == "E1"
     assert "solo por PR-AUC" in campeon["justificacion"]
+
+
+def test_publicar_modelo_vigente_sube_la_carpeta_y_apunta_actual_json(
+    monkeypatch, tmp_path
+):
+    """El job 08 carga una carpeta: debe quedar spark_model/ sin .crc y actual.json con su URI."""
+    import tarfile
+
+    import src.models.orchestrator as orq
+
+    origen = tmp_path / "spark_model" / "stages"
+    origen.mkdir(parents=True)
+    (origen / "part-0").write_text("x")
+    (origen / ".part-0.crc").write_text("c")
+    tar = tmp_path / "model.tar.gz"
+    with tarfile.open(tar, "w:gz") as t:
+        t.add(tmp_path / "spark_model", arcname="spark_model")
+
+    class FalsoS3:
+        def __init__(self):
+            self.subidos: list[str] = []
+            self.puesto: dict = {}
+
+        def download_file(self, bucket, clave, destino):
+            assert clave == "model_artifacts/R1/output/model.tar.gz"
+            os.replace(tar, destino)
+
+        def upload_file(self, ruta, bucket, clave):
+            self.subidos.append(clave)
+
+        def put_object(self, Bucket, Key, Body):
+            self.puesto[Key] = json.loads(Body)
+
+    s3 = FalsoS3()
+    monkeypatch.setattr(orq, "_s3_client", lambda: s3)
+    publicar_modelo_vigente("gold", "R1", "v3")
+    assert s3.subidos == ["model_artifacts/R1/spark_model/stages/part-0"]
+    assert s3.puesto["model_artifacts/actual.json"] == {
+        "run_id": "R1",
+        "model_uri": "s3://gold/model_artifacts/R1/spark_model/",
+        "dataset_version": "v3",
+    }
