@@ -195,6 +195,20 @@ Fuente: `ds_inferencia`.
 - Los filtros de `run_id` y `model_name` se dejan en el modelo de la corrida de
   inferencia; no aplican `split` ni `es_ultima_corrida`.
 
+#### Puntero del modelo de inferencia
+
+Nada escribe todavía `gold/model_artifacts/actual.json` (el entrenamiento MLlib aún no
+existe): se sube a mano. Formato:
+
+```json
+{"run_id": "...", "model_uri": "s3://.../carpeta-del-PipelineModel/", "dataset_version": "v3"}
+```
+
+- `model_uri` es la carpeta S3 del `PipelineModel` de MLlib guardado, no un `tar.gz`.
+- `dataset_version` debe coincidir con `MODELO_DATASET_VERSION` del job 07.
+- Subida: `aws s3 cp actual.json s3://sunat-risk-scoring-gold/model_artifacts/actual.json --profile bigdata`
+- Sin el puntero la etapa `inferencia` se omite con un `::notice::` y `dash_inferencia` queda vacío.
+
 ## 7. Controles
 
 ### 7.1 Modelo por defecto: E5 (`experimento` y `es_ultima_corrida`)

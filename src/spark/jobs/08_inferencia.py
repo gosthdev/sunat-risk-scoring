@@ -3,6 +3,7 @@ EMR Step 8: puntúa gold/inference_inputs con el modelo vigente.
 
 El modelo lo señala <GOLD_MODEL_ARTIFACTS>/actual.json:
   {"run_id": ..., "model_uri": <PipelineModel de MLlib>, "dataset_version": ...}
+Lo sube a mano quien entrena (ver docs/dashboard.md, "Puntero del modelo").
 Sin puntero no hay modelo: avisa y termina en 0 sin escribir nada.
 Salida (staging de gold/inferencias): run_id, ruc, score, rank, ya_ssco,
 departamento, mes_referencia. Rank 1 = mayor score, por mes.
