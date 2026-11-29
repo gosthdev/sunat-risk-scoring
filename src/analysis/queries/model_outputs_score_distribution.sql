@@ -1,7 +1,8 @@
 -- Distribución de scores por clase (label 0 vs label 1) del modelo oficial.
 -- Histograma de 20 bins entre 0 y 1; útil para detectar separación y calibración.
 --
--- Reemplazar 'run_E1_LR_V2' con el run_id del modelo campeón antes de ejecutar.
+-- run_id del modelo campeón: ssco-run-<id>-<modelo>-<variante>-<w1|w0>-<run_tag>, como lo arma
+-- construir_run_id del orquestador (sale en el leaderboard). Ejemplo: campeón del tag 43676508857.
 
 SELECT
     label,
@@ -11,7 +12,7 @@ SELECT
     ROUND(AVG(score), 4)             AS score_promedio
 FROM predictions
 WHERE
-    run_id    = 'run_E1_LR_V2'
+    run_id    = 'ssco-run-E17-cb-v2-w0-43676508857'
     AND split = 'test'
 GROUP BY
     label,
