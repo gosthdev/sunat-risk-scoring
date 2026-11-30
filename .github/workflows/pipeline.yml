@@ -761,13 +761,15 @@ jobs:
         if: steps.check.outputs.needs_run == 'true'
         run: |
           Q=src/analysis/queries
-          VISTAS=("$Q/dash_regional.sql" "$Q/dash_ranking.sql" "$Q/dash_score_distribucion.sql")
+          # Orden: dash_corridas y dash_* primero; las v_* del panel dependen de ellas.
+          VISTAS=("$Q/dash_corridas.sql" "$Q/dash_regional.sql" "$Q/dash_ranking.sql" "$Q/dash_score_distribucion.sql")
           # Sin modelo no hay gold_inferencias y la vista no se puede crear.
           if aws glue get-table --database-name "${GLUE_DATABASE}" --name gold_inferencias >/dev/null 2>&1; then
             VISTAS+=("$Q/dash_inferencia.sql")
           else
             echo "::notice::Sin gold_inferencias: se omite dash_inferencia."
           fi
+          VISTAS+=("$Q/v_modelos.sql" "$Q/v_valor_percentiles.sql" "$Q/v_regional_modelo_final.sql" "$Q/v_ranking_fiscalizacion.sql")
           bash "$Q/08_run_athena_query.sh" "${VISTAS[@]}"
 
       - name: Run Athena analytical queries

@@ -67,6 +67,7 @@ module "iam_quicksight_role" {
   workgroup_name       = module.athena_workgroup.workgroup_name
   glue_database_name   = module.glue_database.database_name
   gold_bucket_arn      = data.aws_s3_bucket.gold.arn
+  silver_bucket_arn    = data.aws_s3_bucket.silver.arn
   artifacts_bucket_arn = data.aws_s3_bucket.artifacts.arn
 }
 

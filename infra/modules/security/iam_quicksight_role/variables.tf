@@ -27,3 +27,8 @@ variable "artifacts_bucket_arn" {
   description = "ARN del bucket artifacts (resultados de Athena en athena-results/)."
   type        = string
 }
+
+variable "silver_bucket_arn" {
+  description = "ARN del bucket silver (solo ordenes_compra, para el valor por percentil del panel)."
+  type        = string
+}

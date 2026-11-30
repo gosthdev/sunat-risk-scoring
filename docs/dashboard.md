@@ -359,3 +359,14 @@ que exista una tanda con campeón V2 para el `dataset_version` elegido en
 - [ ] Comparación de modelos solo con métricas de CV (`cv_recall_1pct_mean`, `cv_pr_auc_mean`).
 - [ ] `terraform apply` aplicado para que el rol de QuickSight lea `gold/inferencias/`, y vista `dash_inferencia` creada a mano.
 - [ ] Compartición en modo Reader y exportación deshabilitada.
+
+## 13. Panel "Panel Sunat Block" (vistas v_*)
+
+El panel publicado usa las vistas `v_modelos`, `v_valor_percentiles`, `v_regional_modelo_final` y
+`v_ranking_fiscalizacion`, más `dash_score_distribucion` y `dash_inferencia`. Las `v_*` no fijan un
+`run_id` ni un experimento: leen `dash_corridas` y siguen al campeón (`es_campeon = 1`) de la última
+tanda (`es_ultima_corrida = 1`) de la `dataset_version` más reciente. `v_modelos` lista todas las
+corridas de esa tanda; las hojas "Calidad del experimento elegido" filtran `es_campeon = 1`. La
+etapa `analytics` recrea todas estas vistas en cada corrida; tras ella, refrescar los datasets
+SPICE. La hoja "Inferencia por periodo" lee `dash_inferencia` del último mes (`es_ultimo_mes = 1`).
+`v_valor_percentiles` suma órdenes de silver (`ordenes_compra/`): el rol de QuickSight lo lee por Terraform.
