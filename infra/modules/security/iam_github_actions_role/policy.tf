@@ -302,6 +302,13 @@ resource "aws_iam_role_policy" "deploy_jobs" {
         ]
       },
       {
+        # La etapa analytics lanza el refresco de los datasets SPICE del dashboard; no los modifica.
+        Sid      = "QuickSightRefreshSpice"
+        Effect   = "Allow"
+        Action   = ["quicksight:ListDataSets", "quicksight:CreateIngestion"]
+        Resource = ["arn:aws:quicksight:*:*:dataset/*"]
+      },
+      {
         # Terraform crea y configura los crawlers; CD solo los consulta y los ejecuta (06_create_glue_crawler.sh).
         Sid    = "GlueCrawlers"
         Effect = "Allow"
