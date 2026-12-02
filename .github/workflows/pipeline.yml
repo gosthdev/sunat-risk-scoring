@@ -795,6 +795,22 @@ jobs:
             --upstream-marker "s3://${GOLD_BUCKET}/_markers/job07_complete.json" \
             "${M08[@]}"
 
+      # Solo lanza el refresco de SPICE (no espera): la ingesta corre en QuickSight, no en el runner.
+      - name: Refresh QuickSight SPICE
+        if: steps.check.outputs.needs_run == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          ACC=$(aws sts get-caller-identity --query Account --output text)
+          for ID in $(aws quicksight list-data-sets --aws-account-id "$ACC" \
+              --query "DataSetSummaries[?ImportMode=='SPICE'].DataSetId" --output text); do
+            aws quicksight create-ingestion --aws-account-id "$ACC" --data-set-id "$ID" \
+              --ingestion-id "gh-${{ github.run_id }}-${{ github.run_attempt }}" \
+              --ingestion-type FULL_REFRESH >/dev/null \
+              && echo "SPICE: refresco lanzado para $ID" \
+              || echo "::warning::No se pudo refrescar el dataset $ID"
+          done
+
   # ============================================================================
   # ETAPA 7: Verificación de salud e integridad del Data Lake (smoke test)
   # ============================================================================
