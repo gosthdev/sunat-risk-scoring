@@ -13,6 +13,7 @@ locals {
     "inferencias",
     "inference_inputs",
     "pipeline_eventos",
+    "model_explainability",
     "model_metrics",
   ]
 

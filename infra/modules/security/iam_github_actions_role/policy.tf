@@ -302,6 +302,17 @@ resource "aws_iam_role_policy" "deploy_jobs" {
         ]
       },
       {
+        # model_explainability no tiene crawler: CD crea la tabla y registra sus particiones (MSCK REPAIR).
+        Sid    = "GlueModelExplainabilityTable"
+        Effect = "Allow"
+        Action = ["glue:CreateTable", "glue:BatchCreatePartition"]
+        Resource = [
+          "arn:aws:glue:*:*:catalog",
+          "arn:aws:glue:*:*:database/sunat_ssco",
+          "arn:aws:glue:*:*:table/sunat_ssco/model_explainability"
+        ]
+      },
+      {
         # La etapa analytics lanza el refresco de los datasets SPICE del dashboard; no los modifica.
         Sid      = "QuickSightRefreshSpice"
         Effect   = "Allow"
