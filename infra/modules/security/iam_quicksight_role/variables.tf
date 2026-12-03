@@ -29,6 +29,6 @@ variable "artifacts_bucket_arn" {
 }
 
 variable "silver_bucket_arn" {
-  description = "ARN del bucket silver (solo ordenes_compra, para el valor por percentil del panel)."
+  description = "ARN del bucket silver (solo los prefijos de silver_read_prefixes)."
   type        = string
 }

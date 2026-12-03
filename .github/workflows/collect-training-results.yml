@@ -86,3 +86,7 @@ jobs:
             sunat-ssco-model-metrics-crawler \
             sunat-ssco-model-runs-crawler \
             sunat-ssco-predictions-crawler
+          # La explicabilidad no tiene crawler: se registra la carpeta run_id=... nueva.
+          bash src/analysis/queries/08_run_athena_query.sh \
+            src/analysis/queries/model_explainability_tabla.sql \
+            src/analysis/queries/model_explainability_particiones.sql
