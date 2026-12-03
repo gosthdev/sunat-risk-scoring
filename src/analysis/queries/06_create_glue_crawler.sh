@@ -30,11 +30,10 @@ for name in "${CRAWLERS[@]}"; do
   fi
 done
 
-run_crawler() {
+# Se arrancan todos a la vez (son independientes) y luego se espera a cada uno:
+# en serie sumaban ~12 min.
+esperar_crawler() {
   local name="$1"
-  echo "Iniciando crawler: $name"
-  aws glue start-crawler --name "$name"
-
   while true; do
     state=$(aws glue get-crawler --name "$name" --query 'Crawler.State' --output text)
     [[ "$state" == "READY" ]] && break
@@ -56,7 +55,11 @@ run_crawler() {
 }
 
 for name in "${CRAWLERS[@]}"; do
-  run_crawler "$name"
+  echo "Iniciando crawler: $name"
+  aws glue start-crawler --name "$name"
+done
+for name in "${CRAWLERS[@]}"; do
+  esperar_crawler "$name"
 done
 
 # model_metrics y model_runs guardan run_id en el JSON y en la carpeta run_id=...: el

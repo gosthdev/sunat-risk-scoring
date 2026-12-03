@@ -8,6 +8,7 @@ el mapa en un solo lugar evita que 03 y 06 deriven el mes por separado.
 
 import calendar
 import os
+import sys
 from datetime import date
 
 # v1: techo de referencia (incluye Estado/Condicion en el entrenamiento).
@@ -71,3 +72,24 @@ def parse_cortes(valor: str | None = None) -> list[tuple[str, str]]:
             ) from None
         cortes.append((mes, fecha))
     return cortes
+
+
+def cortes_solo_inferencia(pending: str) -> str:
+    """GOLD_CORTES con solo los meses nuevos del Padrón, o "" si gold debe recalcularse entero.
+
+    Aplica cuando lo único pendiente en silver (PENDING_PERIODS: "padron_ruc=2026-04 ...")
+    son meses del Padrón posteriores al último corte de entrenamiento: esos cortes no
+    cambian y gold conserva los ya publicados.
+    """
+    fuentes = dict(t.partition("=")[::2] for t in pending.replace(";", " ").split())
+    if set(fuentes) != {"padron_ruc"} or fuentes["padron_ruc"] == "FULL":
+        return ""
+    meses = {p.replace("-", "") for p in fuentes["padron_ruc"].split(",") if p}
+    cortes = cortes_inferencia(meses)
+    if not cortes or len(cortes) != len(meses):
+        return ""
+    return ",".join(f"{mes}:{fecha}" for mes, fecha in cortes)
+
+
+if __name__ == "__main__":
+    print(cortes_solo_inferencia(sys.argv[1] if len(sys.argv) > 1 else ""))
