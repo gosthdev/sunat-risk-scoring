@@ -12,6 +12,7 @@ locals {
     "model_runs",
     "inferencias",
     "inference_inputs",
+    "pipeline_eventos",
     "model_metrics",
   ]
 
