@@ -328,6 +328,25 @@ sync_con_reintentos() {
 #   fuente omitida             -> no se toca
 publish_step() {
   local step="$1" bucket layer sub optional fuente pub alcance staging live part
+  # 03 con GOLD_CORTES explícito: solo se reemplazan esas particiones mes_referencia;
+  # los demás cortes publicados (los de entrenamiento) se conservan.
+  if [[ "$step" == "03_feature_gold" && -n "${GOLD_CORTES:-}" && "${GOLD_CORTES,,}" != "todas" ]]; then
+    staging="$(staging_uri "$GOLD_BUCKET" gold ruc_features)"
+    live="$(live_uri "$GOLD_BUCKET" gold ruc_features)"
+    for part in ${GOLD_CORTES//,/ }; do
+      if ! s3_prefix_has_objects "${staging}/mes_referencia=${part%%:*}"; then
+        echo "✗ ERROR: '${step}' terminó sin dejar ${staging}/mes_referencia=${part%%:*}; no se publica nada." >&2
+        return 1
+      fi
+    done
+    for part in ${GOLD_CORTES//,/ }; do
+      part="mes_referencia=${part%%:*}"
+      echo "Publicando ${staging}/${part} -> ${live}/${part}"
+      sync_con_reintentos "${staging}/${part}" "${live}/${part}" || return 1
+    done
+    clear_staging "$step"
+    return 0
+  fi
   while read -r bucket layer sub optional fuente pub; do
     [[ -z "$bucket" ]] && continue
     alcance="$(alcance_de "$fuente")"

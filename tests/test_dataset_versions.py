@@ -5,6 +5,7 @@ import unittest
 from dataset_versions import (
     VERSION_CORTES,
     cortes_inferencia,
+    cortes_solo_inferencia,
     fecha_de_version,
     mes_de_version,
     parse_cortes,
@@ -43,6 +44,23 @@ class TestDatasetVersions(unittest.TestCase):
         )
         self.assertEqual(cortes_inferencia(["202602"]), [])
         self.assertEqual(cortes_inferencia(["202702"]), [("202702", "2027-02-28")])
+
+    def test_cortes_solo_inferencia(self):
+        self.assertEqual(cortes_solo_inferencia("padron_ruc=2026-04"), "202604:2026-04-30")
+        self.assertEqual(
+            cortes_solo_inferencia("padron_ruc=2026-04,2026-05"),
+            "202604:2026-04-30,202605:2026-05-31",
+        )
+        # Cualquier otra cosa recalcula gold entero.
+        for pending in (
+            "",
+            "padron_ruc=FULL",
+            "padron_ruc=2026-03",
+            "padron_ruc=2026-03,2026-04",
+            "padron_ruc=2026-04 ordenes_compra=2026-04",
+            "padron_ruc=2026-04;see=2026-04",
+        ):
+            self.assertEqual(cortes_solo_inferencia(pending), "", pending)
 
     def test_mes_de_version(self):
         self.assertEqual(mes_de_version("v1"), "202506")

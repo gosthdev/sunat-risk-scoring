@@ -439,7 +439,7 @@ jobs:
     name: Gold RUC (Job 03)
     timeout-minutes: 240
     # Job 03 une informalidad regional: necesita gold/regional_summary del Job 04.
-    needs: [deploy, silver, gold-regional]
+    needs: [deploy, small, silver, gold-regional]
     if: always() && !cancelled() && !contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     environment: aws
@@ -479,8 +479,31 @@ jobs:
             --silver-bucket "${SILVER_BUCKET}" \
             --force "$FORCE_VAL"
 
+      # Solo llegó un Padrón posterior al último corte de entrenamiento (carga para
+      # inferencia) y el código de 03 no cambió: se calcula y publica solo ese mes; los
+      # cortes de entrenamiento quedan como están. Cualquier otro caso recalcula todo.
+      # shortcut: un cambio solo en 04 no recalcula los cortes viejos; usar force=gold_ruc.
+      - name: Plan cortes
+        id: cortes
+        if: steps.check.outputs.needs_run == 'true'
+        run: |
+          # Sin --upstream-marker: "false" solo dice que el código de 03 no cambió.
+          CODIGO=$(GITHUB_OUTPUT= bash scripts/check_stage.sh \
+            --stage gold_ruc \
+            --marker-uri "s3://${GOLD_BUCKET}/_markers/job03_complete.json" \
+            --files src/spark/jobs/03_feature_gold.py "src/spark/common/*.py"
+          ) || true
+          CORTES=""
+          if [[ "${{ inputs.force }}" != "gold_ruc" && "${{ needs.small.outputs.ran }}" != "true" && "$CODIGO" == "false" ]]; then
+            CORTES=$(python3 src/spark/common/dataset_versions.py "${{ needs.silver.outputs.pending }}")
+          fi
+          echo "GOLD_CORTES='${CORTES:-todas}'"
+          echo "gold_cortes=${CORTES:-todas}" >> "$GITHUB_OUTPUT"
+
       - name: Submit Job 03 to EMR Serverless
         if: steps.check.outputs.needs_run == 'true'
+        env:
+          GOLD_CORTES: ${{ steps.cortes.outputs.gold_cortes }}
         run: bash src/spark/jobs/05_submit_spark_steps.sh --only-steps 03_feature_gold
 
       - name: Write marker

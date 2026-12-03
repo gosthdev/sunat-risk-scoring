@@ -419,3 +419,24 @@ def test_inferencia_publica_completa_y_tolera_salida_ausente(tmp_path, step, sub
     assert any(
         c.startswith(f"s3 rm s3://sunat-risk-scoring-gold/{sub}/ ") for c in llamadas
     )
+
+
+def test_gold_cortes_explicito_publica_solo_esas_particiones(tmp_path):
+    res, llamadas = _ejecutar(
+        tmp_path, ["SUCCESS"], extra_env={"GOLD_CORTES": "202604:2026-04-30"}
+    )
+    assert res.returncode == 0, res.stderr
+    assert _destinos(llamadas) == [
+        "s3://sunat-risk-scoring-gold/ruc_features/mes_referencia=202604/"
+    ]
+    assert "driverEnv.GOLD_CORTES=202604:2026-04-30" in _lanzamientos(llamadas)[0]
+
+
+def test_gold_cortes_sin_particion_en_staging_no_publica(tmp_path):
+    res, llamadas = _ejecutar(
+        tmp_path,
+        ["SUCCESS"],
+        extra_env={"GOLD_CORTES": "202604:2026-04-30", "AWS_EMPTY_STAGING": "1"},
+    )
+    assert res.returncode != 0
+    assert _syncs(llamadas) == []
