@@ -46,7 +46,9 @@ class TestDatasetVersions(unittest.TestCase):
         self.assertEqual(cortes_inferencia(["202702"]), [("202702", "2027-02-28")])
 
     def test_cortes_solo_inferencia(self):
-        self.assertEqual(cortes_solo_inferencia("padron_ruc=2026-04"), "202604:2026-04-30")
+        self.assertEqual(
+            cortes_solo_inferencia("padron_ruc=2026-04"), "202604:2026-04-30"
+        )
         self.assertEqual(
             cortes_solo_inferencia("padron_ruc=2026-04,2026-05"),
             "202604:2026-04-30,202605:2026-05-31",
