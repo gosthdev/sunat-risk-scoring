@@ -788,7 +788,7 @@ jobs:
           VISTAS=("$Q/dash_corridas.sql" "$Q/dash_regional.sql" "$Q/dash_ranking.sql" "$Q/dash_score_distribucion.sql")
           # Sin modelo no hay gold_inferencias y la vista no se puede crear.
           if aws glue get-table --database-name "${GLUE_DATABASE}" --name gold_inferencias >/dev/null 2>&1; then
-            VISTAS+=("$Q/dash_inferencia.sql")
+            VISTAS+=("$Q/dash_inferencia.sql" "$Q/dash_recorrido.sql")
           else
             echo "::notice::Sin gold_inferencias: se omite dash_inferencia."
           fi

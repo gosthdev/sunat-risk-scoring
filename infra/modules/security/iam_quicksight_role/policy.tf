@@ -11,8 +11,12 @@ locals {
     "model_outputs/predictions",
     "model_runs",
     "inferencias",
+    "inference_inputs",
     "model_metrics",
   ]
+
+  # v_valor_percentiles suma las órdenes de compra; dash_recorrido lee el reporte de calidad.
+  silver_read_prefixes = ["ordenes_compra", "quality_report"]
 }
 
 resource "aws_iam_role_policy" "analytics_read" {
@@ -97,7 +101,6 @@ resource "aws_iam_role_policy" "analytics_read" {
         Resource = [for p in local.gold_read_prefixes : "${var.gold_bucket_arn}/${p}/*"]
       },
       {
-        # v_valor_percentiles suma las órdenes de compra por RUC: solo ese prefijo de silver.
         Sid      = "SilverOrdenesCompraRead"
         Effect   = "Allow"
         Action   = ["s3:GetBucketLocation"]
@@ -109,14 +112,16 @@ resource "aws_iam_role_policy" "analytics_read" {
         Action   = ["s3:ListBucket"]
         Resource = [var.silver_bucket_arn]
         Condition = {
-          StringLike = { "s3:prefix" = ["ordenes_compra", "ordenes_compra/*"] }
+          StringLike = {
+            "s3:prefix" = flatten([for p in local.silver_read_prefixes : [p, "${p}/*"]])
+          }
         }
       },
       {
         Sid      = "SilverOrdenesCompraGet"
         Effect   = "Allow"
         Action   = ["s3:GetObject"]
-        Resource = ["${var.silver_bucket_arn}/ordenes_compra/*"]
+        Resource = [for p in local.silver_read_prefixes : "${var.silver_bucket_arn}/${p}/*"]
       },
       {
         # ListBucketMultipartUploads es de bucket y no admite condición s3:prefix.
